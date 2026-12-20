@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimalist bookmark / catalog spine motif -->
+    <path
+        android:fillColor="#EDE7D9"
+        android:pathData="M34,26 L74,26 Q78,26 78,30 L78,80 L54,67 L30,80 L30,30 Q30,26 34,26 Z" />
+    <path
+        android:fillColor="#E07A5F"
+        android:pathData="M42,36 L66,36 L66,42 L42,42 Z" />
+    <path
+        android:fillColor="#1A3C40"
+        android:pathData="M42,48 L60,48 L60,53 L42,53 Z" />
+</vector>

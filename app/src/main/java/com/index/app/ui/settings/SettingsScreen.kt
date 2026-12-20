@@ -1,0 +1,440 @@
+package com.index.app.ui.settings
+
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedSecureTextField
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.index.app.data.backup.SafBackupManager
+import com.index.app.data.radar.RadarNotificationHelper
+import com.index.app.domain.model.StreamingCatalog
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SettingsScreen(
+    viewModel: SettingsViewModel,
+    onOpenGoogleTvBulkImport: () -> Unit,
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val settings = state.settings
+    val context = LocalContext.current
+
+    val tmdbState = rememberTextFieldState(settings.tmdbApiKey)
+    val omdbState = rememberTextFieldState(settings.omdbApiKey)
+    val hardcoverState = rememberTextFieldState(settings.hardcoverToken)
+    var letterboxdUsername by remember { mutableStateOf(settings.letterboxdUsername) }
+    var pinesKey by remember { mutableStateOf(settings.libbyPinesKey) }
+    var fultonKey by remember { mutableStateOf(settings.libbyFultonKey) }
+
+    LaunchedEffect(settings.tmdbApiKey) {
+        if (tmdbState.text.toString() != settings.tmdbApiKey) {
+            tmdbState.setTextAndPlaceCursorAtEnd(settings.tmdbApiKey)
+        }
+    }
+    LaunchedEffect(settings.omdbApiKey) {
+        if (omdbState.text.toString() != settings.omdbApiKey) {
+            omdbState.setTextAndPlaceCursorAtEnd(settings.omdbApiKey)
+        }
+    }
+    LaunchedEffect(settings.hardcoverToken) {
+        if (hardcoverState.text.toString() != settings.hardcoverToken) {
+            hardcoverState.setTextAndPlaceCursorAtEnd(settings.hardcoverToken)
+        }
+    }
+    LaunchedEffect(settings.letterboxdUsername) {
+        letterboxdUsername = settings.letterboxdUsername
+    }
+    LaunchedEffect(settings.libbyPinesKey, settings.libbyFultonKey) {
+        pinesKey = settings.libbyPinesKey
+        fultonKey = settings.libbyFultonKey
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ ->
+        viewModel.setRadarAlertsEnabled(true)
+    }
+
+    val goodreadsPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { viewModel.importGoodreadsCsv(context, it) }
+    }
+    val letterboxdPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { viewModel.importLetterboxd(context, it) }
+    }
+    val letterboxdExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/csv"),
+    ) { uri ->
+        uri?.let { viewModel.exportLetterboxdCsv(context, it) }
+    }
+    val backupExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        uri?.let { viewModel.exportBackup(it) }
+    }
+    val backupRestoreLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        uri?.let { viewModel.restoreBackup(it) }
+    }
+    val autoBackupTargetLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        uri?.let { viewModel.selectAutoBackupFile(it) }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        if (state.isBusy) {
+            ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text(state.busyLabel ?: "Working…", style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+        }
+
+        // API Keys & Integrations
+        SettingsCard(title = "API Keys & Accounts") {
+            OutlinedSecureTextField(
+                state = tmdbState,
+                label = { Text("TMDB API Key or Bearer Token") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedSecureTextField(
+                state = omdbState,
+                label = { Text("OMDb API Key (RT / IMDb / Metacritic)") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedSecureTextField(
+                state = hardcoverState,
+                label = { Text("Hardcover Personal Access Token") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = letterboxdUsername,
+                onValueChange = { letterboxdUsername = it },
+                label = { Text("Letterboxd Username (Public RSS Sync)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Button(
+                onClick = {
+                    viewModel.saveApiKeys(
+                        tmdbState.text.toString(),
+                        omdbState.text.toString(),
+                        hardcoverState.text.toString(),
+                        letterboxdUsername,
+                    )
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Save Keys & Username")
+            }
+        }
+
+        // Live Sync Controls
+        SettingsCard(title = "Live Sync & Radar") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = viewModel::syncHardcoverNow,
+                    enabled = settings.hardcoverToken.isNotBlank() && !state.isBusy,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Sync Hardcover")
+                }
+                OutlinedButton(
+                    onClick = viewModel::syncLetterboxdRssNow,
+                    enabled = settings.letterboxdUsername.isNotBlank() && !state.isBusy,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Sync Letterboxd")
+                }
+            }
+            settings.lastLetterboxdSyncAt?.let { ts ->
+                val formatted = Instant.ofEpochMilli(ts).atZone(ZoneId.systemDefault())
+                    .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+                Text(
+                    text = "Last Letterboxd RSS sync: $formatted",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Weekly Radar Notifications", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = "Grouped summary for Libby, streaming drops, and releases",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = settings.radarAlertsEnabled,
+                    onCheckedChange = { enabled ->
+                        if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            !RadarNotificationHelper.hasNotificationPermission(context)
+                        ) {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            viewModel.setRadarAlertsEnabled(enabled)
+                        }
+                    },
+                )
+            }
+        }
+
+        // Streaming Services
+        SettingsCard(title = "US Streaming Subscriptions") {
+            Text(
+                text = "Used to filter availability badges and the \"My Services\" chip.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                StreamingCatalog.canonicalProviders.forEach { provider ->
+                    FilterChip(
+                        selected = provider.providerId in settings.selectedStreamingProviderIds,
+                        onClick = { viewModel.toggleStreamingProvider(provider.providerId) },
+                        label = { Text(provider.providerName) },
+                    )
+                }
+            }
+        }
+
+        // OverDrive / Libby library keys
+        SettingsCard(title = "Libby / OverDrive Libraries") {
+            OutlinedTextField(
+                value = pinesKey,
+                onValueChange = { pinesKey = it },
+                label = { Text("Georgia Download Destination (PINES) key") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = fultonKey,
+                onValueChange = { fultonKey = it },
+                label = { Text("Fulton County Library System key") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Button(
+                onClick = { viewModel.saveLibraryKeys(pinesKey, fultonKey) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Save Library Keys")
+            }
+        }
+
+        // Imports & Exports
+        SettingsCard(title = "Import & Export") {
+            OutlinedButton(
+                onClick = { goodreadsPicker.launch(arrayOf("text/csv", "text/*", "*/*")) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Import Goodreads CSV")
+            }
+            OutlinedButton(
+                onClick = { letterboxdPicker.launch(arrayOf("application/zip", "text/csv", "*/*")) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Import Letterboxd ZIP / CSV (Movies)")
+            }
+            OutlinedButton(
+                onClick = { letterboxdExportLauncher.launch("index-letterboxd-${LocalDate.now()}.csv") },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Export Movies to Letterboxd CSV")
+            }
+            OutlinedButton(
+                onClick = onOpenGoogleTvBulkImport,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Import Google TV Watchlist")
+            }
+        }
+
+        // SAF JSON Backup & Auto-Backup
+        SettingsCard(title = "Rolling SAF JSON Backups") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        backupExportLauncher.launch(SafBackupManager.defaultManualExportFilename())
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Export JSON")
+                }
+                OutlinedButton(
+                    onClick = { backupRestoreLauncher.launch(arrayOf("application/json", "*/*")) },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Restore JSON")
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Daily Auto-Backup", style = MaterialTheme.typography.titleSmall)
+                    val targetName = settings.autoBackupDisplayName ?: "Not configured"
+                    Text(targetName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(
+                    checked = settings.autoBackupEnabled && settings.hasAutoBackupTarget,
+                    onCheckedChange = { enabled ->
+                        if (enabled && !settings.hasAutoBackupTarget) {
+                            autoBackupTargetLauncher.launch(SafBackupManager.DEFAULT_AUTO_BACKUP_FILENAME)
+                        } else {
+                            viewModel.toggleAutoBackup(enabled)
+                        }
+                    },
+                )
+            }
+
+            OutlinedButton(
+                onClick = {
+                    autoBackupTargetLauncher.launch(SafBackupManager.DEFAULT_AUTO_BACKUP_FILENAME)
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (settings.hasAutoBackupTarget) "Change Auto-Backup File" else "Choose Auto-Backup File")
+            }
+
+            settings.lastAutoBackupAt?.let { ts ->
+                val formatted = Instant.ofEpochMilli(ts).atZone(ZoneId.systemDefault())
+                    .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+                Text(
+                    text = "Last backup: $formatted",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            settings.lastAutoBackupError?.let { err ->
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+
+        // Appearance
+        SettingsCard(title = "Appearance") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text("Dynamic Color", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = "Use Material You wallpaper colors on Android 12+",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Switch(
+                    checked = settings.useDynamicColor,
+                    onCheckedChange = viewModel::setUseDynamicColor,
+                )
+            }
+        }
+    }
+
+    if (state.dialogTitle != null && state.dialogMessage != null) {
+        AlertDialog(
+            onDismissRequest = viewModel::dismissDialog,
+            title = { Text(state.dialogTitle!!) },
+            text = { Text(state.dialogMessage!!) },
+            confirmButton = {
+                TextButton(onClick = viewModel::dismissDialog) {
+                    Text("OK")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SettingsCard(
+    title: String,
+    content: @Composable () -> Unit,
+) {
+    ElevatedCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            content()
+        }
+    }
+}

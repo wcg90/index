@@ -1,0 +1,200 @@
+package com.index.app.ui.books
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.index.app.IndexAppContainer
+import com.index.app.data.local.BookEntity
+import com.index.app.data.preferences.SettingsRepository
+import com.index.app.data.repository.IndexRepository
+import com.index.app.domain.model.BookFormat
+import com.index.app.domain.model.BookSearchResult
+import com.index.app.domain.model.BookShelf
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+data class BooksUiState(
+    val allBooks: List<BookEntity> = emptyList(),
+    val filteredBooks: List<BookEntity> = emptyList(),
+    val selectedShelf: BookShelf? = null,
+    val selectedFormat: BookFormat? = null,
+    val searchQuery: String = "",
+    val groupBySeries: Boolean = false,
+    val remoteResults: List<BookSearchResult> = emptyList(),
+    val isSearchingRemote: Boolean = false,
+    val remoteError: String? = null,
+    val checkingLibbyBookId: Long? = null,
+    val pinesKey: String = "gadd",
+    val fultonKey: String = "afpls",
+)
+
+class BooksViewModel(
+    private val repository: IndexRepository,
+    private val settingsRepository: SettingsRepository,
+) : ViewModel() {
+
+    private val selectedShelf = MutableStateFlow<BookShelf?>(null)
+    private val selectedFormat = MutableStateFlow<BookFormat?>(null)
+    private val searchQuery = MutableStateFlow("")
+    private val groupBySeries = MutableStateFlow(false)
+    private val remoteResults = MutableStateFlow<List<BookSearchResult>>(emptyList())
+    private val isSearchingRemote = MutableStateFlow(false)
+    private val remoteError = MutableStateFlow<String?>(null)
+    private val checkingLibbyBookId = MutableStateFlow<Long?>(null)
+
+    private val filterFlow = combine(selectedShelf, selectedFormat, searchQuery, groupBySeries) { shelf, fmt, query, group ->
+        FilterParams(shelf, fmt, query, group)
+    }
+
+    private val remoteFlow = combine(remoteResults, isSearchingRemote, remoteError, checkingLibbyBookId) { results, searching, err, libbyId ->
+        RemoteParams(results, searching, err, libbyId)
+    }
+
+    val uiState: StateFlow<BooksUiState> = combine(
+        repository.observeBooks(),
+        settingsRepository.settingsFlow,
+        filterFlow,
+        remoteFlow,
+    ) { books, settings, filter, remote ->
+        val q = filter.query.trim().lowercase()
+        val filtered = books.filter { book ->
+            val shelfMatch = filter.shelf == null || book.shelf == filter.shelf
+            val formatMatch = filter.format == null || book.preferredFormat == filter.format
+            val queryMatch = q.isEmpty() ||
+                book.title.lowercase().contains(q) ||
+                book.author.lowercase().contains(q) ||
+                (book.seriesName?.lowercase()?.contains(q) == true)
+            shelfMatch && formatMatch && queryMatch
+        }
+        BooksUiState(
+            allBooks = books,
+            filteredBooks = filtered,
+            selectedShelf = filter.shelf,
+            selectedFormat = filter.format,
+            searchQuery = filter.query,
+            groupBySeries = filter.groupBySeries,
+            remoteResults = remote.results,
+            isSearchingRemote = remote.searching,
+            remoteError = remote.err,
+            checkingLibbyBookId = remote.checkingLibbyBookId,
+            pinesKey = settings.libbyPinesKey,
+            fultonKey = settings.libbyFultonKey,
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BooksUiState())
+
+    fun selectShelf(shelf: BookShelf?) {
+        selectedShelf.value = shelf
+    }
+
+    fun selectFormat(format: BookFormat?) {
+        selectedFormat.value = format
+    }
+
+    fun updateSearchQuery(query: String) {
+        searchQuery.value = query
+    }
+
+    fun toggleGroupBySeries() {
+        groupBySeries.value = !groupBySeries.value
+    }
+
+    fun searchRemote(query: String) {
+        viewModelScope.launch {
+            isSearchingRemote.value = true
+            remoteError.value = null
+            val settings = settingsRepository.getSnapshot()
+            repository.searchBooks(query, settings.hardcoverToken).fold(
+                onSuccess = { remoteResults.value = it },
+                onFailure = { remoteError.value = it.message ?: "Search failed" },
+            )
+            isSearchingRemote.value = false
+        }
+    }
+
+    fun clearRemoteSearch() {
+        remoteResults.value = emptyList()
+        remoteError.value = null
+    }
+
+    fun addFromSearch(result: BookSearchResult, shelf: BookShelf, format: BookFormat) {
+        viewModelScope.launch {
+            repository.saveBook(
+                BookEntity(
+                    title = result.title,
+                    author = result.author,
+                    seriesName = result.seriesName,
+                    seriesPosition = result.seriesPosition,
+                    isbn13 = result.isbn13,
+                    coverUrl = result.coverUrl,
+                    pageCount = result.pageCount,
+                    releaseDate = result.releaseDate,
+                    shelf = shelf,
+                    preferredFormat = format,
+                    communityRating = result.communityRating,
+                    communityRatingSource = result.communityRatingSource,
+                    hardcoverId = result.hardcoverId,
+                    hardcoverSlug = result.hardcoverSlug,
+                    finishedAtEpochMs = if (shelf == BookShelf.FINISHED) System.currentTimeMillis() else null,
+                ),
+            )
+        }
+    }
+
+    fun checkLibby(book: BookEntity, onUpdated: (BookEntity) -> Unit) {
+        viewModelScope.launch {
+            checkingLibbyBookId.value = book.id
+            val settings = settingsRepository.getSnapshot()
+            repository.checkBookLibbyAvailability(
+                book = book,
+                pinesKey = settings.libbyPinesKey,
+                fultonKey = settings.libbyFultonKey,
+                force = true,
+            ).onSuccess { updated ->
+                onUpdated(updated)
+            }
+            checkingLibbyBookId.value = null
+        }
+    }
+
+    fun saveBook(book: BookEntity) {
+        viewModelScope.launch {
+            val finishedAt = if (book.shelf == BookShelf.FINISHED) {
+                book.finishedAtEpochMs ?: System.currentTimeMillis()
+            } else {
+                book.finishedAtEpochMs
+            }
+            repository.saveBook(book.copy(finishedAtEpochMs = finishedAt))
+        }
+    }
+
+    fun deleteBook(book: BookEntity) {
+        viewModelScope.launch { repository.deleteBook(book) }
+    }
+
+    private data class FilterParams(
+        val shelf: BookShelf?,
+        val format: BookFormat?,
+        val query: String,
+        val groupBySeries: Boolean,
+    )
+
+    private data class RemoteParams(
+        val results: List<BookSearchResult>,
+        val searching: Boolean,
+        val err: String?,
+        val checkingLibbyBookId: Long?,
+    )
+
+    companion object {
+        fun factory(container: IndexAppContainer): ViewModelProvider.Factory =
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                    BooksViewModel(container.repository, container.settingsRepository) as T
+            }
+    }
+}

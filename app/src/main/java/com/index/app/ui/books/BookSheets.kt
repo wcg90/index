@@ -1,0 +1,571 @@
+package com.index.app.ui.books
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.LocalLibrary
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import com.index.app.data.local.BookEntity
+import com.index.app.data.remote.LibbyLinks
+import com.index.app.data.repository.IndexRepository
+import com.index.app.domain.model.BookFormat
+import com.index.app.domain.model.BookShelf
+import com.index.app.domain.model.LibraryAvailability
+import com.index.app.ui.watch.openExternalUrl
+import java.util.Locale
+import kotlin.math.roundToInt
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AddBookSheet(
+    viewModel: BooksViewModel,
+    onDismiss: () -> Unit,
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded))
+    var tabIndex by remember { mutableIntStateOf(0) }
+    var searchQuery by remember { mutableStateOf("") }
+    var shelf by remember { mutableStateOf(BookShelf.UP_NEXT) }
+    var format by remember { mutableStateOf(BookFormat.KINDLE) }
+
+    var title by remember { mutableStateOf("") }
+    var author by remember { mutableStateOf("") }
+    var seriesName by remember { mutableStateOf("") }
+    var seriesPos by remember { mutableStateOf("") }
+    var isbn13 by remember { mutableStateOf("") }
+    var pages by remember { mutableStateOf("") }
+
+    ModalBottomSheet(
+        onDismissRequest = {
+            viewModel.clearRemoteSearch()
+            onDismiss()
+        },
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+        ) {
+            Text("Add Book", style = MaterialTheme.typography.titleLarge)
+            Spacer(Modifier.height(8.dp))
+
+            PrimaryTabRow(selectedTabIndex = tabIndex) {
+                Tab(selected = tabIndex == 0, onClick = { tabIndex = 0 }, text = { Text("Search") })
+                Tab(selected = tabIndex == 1, onClick = { tabIndex = 1 }, text = { Text("Manual") })
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            Text("Shelf", style = MaterialTheme.typography.labelMedium)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                BookShelf.entries.forEach { option ->
+                    FilterChip(
+                        selected = shelf == option,
+                        onClick = { shelf = option },
+                        label = { Text(option.displayName) },
+                    )
+                }
+            }
+
+            Text("Preferred Format", style = MaterialTheme.typography.labelMedium)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                BookFormat.entries.forEach { option ->
+                    FilterChip(
+                        selected = format == option,
+                        onClick = { format = option },
+                        label = { Text(option.displayName) },
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            if (tabIndex == 0) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Title, author, or ISBN…") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Button(
+                        onClick = { viewModel.searchRemote(searchQuery) },
+                        enabled = searchQuery.isNotBlank() && !state.isSearchingRemote,
+                    ) {
+                        if (state.isSearchingRemote) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Filled.Search, contentDescription = "Search")
+                        }
+                    }
+                }
+                state.remoteError?.let { err ->
+                    Text(
+                        text = err,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp),
+                ) {
+                    items(state.remoteResults) { result ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    viewModel.addFromSearch(result, shelf, format)
+                                    viewModel.clearRemoteSearch()
+                                    onDismiss()
+                                }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (!result.coverUrl.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = result.coverUrl,
+                                    contentDescription = result.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .width(40.dp)
+                                        .height(60.dp)
+                                        .clip(RoundedCornerShape(6.dp)),
+                                )
+                                Spacer(Modifier.width(12.dp))
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(result.title, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    text = listOfNotNull(
+                                        result.author.takeIf { it.isNotBlank() },
+                                        result.releaseDate?.take(4),
+                                        result.communityRatingSource,
+                                        result.pageCount?.let { "$it pp" },
+                                    ).joinToString(" · "),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Icon(Icons.Filled.Add, contentDescription = "Add")
+                        }
+                        HorizontalDivider()
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = { Text("Title *") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = author,
+                        onValueChange = { author = it },
+                        label = { Text("Author") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = seriesName,
+                            onValueChange = { seriesName = it },
+                            label = { Text("Series") },
+                            singleLine = true,
+                            modifier = Modifier.weight(2f),
+                        )
+                        OutlinedTextField(
+                            value = seriesPos,
+                            onValueChange = { seriesPos = it },
+                            label = { Text("#") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = isbn13,
+                            onValueChange = { isbn13 = it },
+                            label = { Text("ISBN-13") },
+                            singleLine = true,
+                            modifier = Modifier.weight(2f),
+                        )
+                        OutlinedTextField(
+                            value = pages,
+                            onValueChange = { pages = it },
+                            label = { Text("Pages") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            viewModel.saveBook(
+                                BookEntity(
+                                    title = title.trim(),
+                                    author = author.trim(),
+                                    seriesName = seriesName.trim().takeIf { it.isNotEmpty() },
+                                    seriesPosition = seriesPos.toDoubleOrNull(),
+                                    isbn13 = isbn13.trim().takeIf { it.isNotEmpty() },
+                                    pageCount = pages.toIntOrNull(),
+                                    shelf = shelf,
+                                    preferredFormat = format,
+                                ),
+                            )
+                            onDismiss()
+                        },
+                        enabled = title.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Save Book")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BookDetailSheet(
+    book: BookEntity,
+    pinesKey: String,
+    fultonKey: String,
+    isCheckingLibby: Boolean,
+    onCheckLibby: () -> Unit,
+    onDismiss: () -> Unit,
+    onSave: (BookEntity) -> Unit,
+    onDelete: (BookEntity) -> Unit,
+) {
+    val context = LocalContext.current
+    val sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded))
+    var title by remember(book.id) { mutableStateOf(book.title) }
+    var author by remember(book.id) { mutableStateOf(book.author) }
+    var seriesName by remember(book.id) { mutableStateOf(book.seriesName.orEmpty()) }
+    var seriesPos by remember(book.id) { mutableStateOf(book.seriesPosition?.toString().orEmpty()) }
+    var isbn13 by remember(book.id) { mutableStateOf(book.isbn13.orEmpty()) }
+    var pages by remember(book.id) { mutableStateOf(book.pageCount?.toString().orEmpty()) }
+    var shelf by remember(book.id) { mutableStateOf(book.shelf) }
+    var format by remember(book.id) { mutableStateOf(book.preferredFormat) }
+    val sliderState = remember(book.id) {
+        SliderState((book.personalRating ?: 0.0).toFloat(), 9, 0f..5f)
+    }
+    var notes by remember(book.id) { mutableStateOf(book.notes.orEmpty()) }
+
+    val pinesAvail = remember(book.libbyPinesAvailabilityJson) {
+        IndexRepository.decodeLibraryAvailability(book.libbyPinesAvailabilityJson)
+    }
+    val fultonAvail = remember(book.libbyFultonAvailabilityJson) {
+        IndexRepository.decodeLibraryAvailability(book.libbyFultonAvailabilityJson)
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Edit Book", style = MaterialTheme.typography.titleLarge)
+                IconButton(onClick = { onDelete(book) }) {
+                    Icon(
+                        imageVector = Icons.Filled.Delete,
+                        contentDescription = "Delete",
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+
+            // Libby / OverDrive Availability card
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.LocalLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Libby Availability", style = MaterialTheme.typography.titleSmall)
+                        }
+                        TextButton(onClick = onCheckLibby, enabled = !isCheckingLibby) {
+                            if (isCheckingLibby) {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text("Check Libby")
+                        }
+                    }
+
+                    LibbyLibraryRow(
+                        label = "PINES ($pinesKey)",
+                        statusText = book.libbyPinesStatus,
+                        availability = pinesAvail,
+                        libraryKey = pinesKey,
+                        onOpenUrl = { openExternalUrl(context, it) },
+                    )
+                    LibbyLibraryRow(
+                        label = "Fulton ($fultonKey)",
+                        statusText = book.libbyFultonStatus,
+                        availability = fultonAvail,
+                        libraryKey = fultonKey,
+                        onOpenUrl = { openExternalUrl(context, it) },
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it },
+                label = { Text("Title") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = author,
+                onValueChange = { author = it },
+                label = { Text("Author") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Text("Shelf", style = MaterialTheme.typography.labelMedium)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                BookShelf.entries.forEach { option ->
+                    FilterChip(
+                        selected = shelf == option,
+                        onClick = { shelf = option },
+                        label = { Text(option.displayName) },
+                    )
+                }
+            }
+
+            Text("Preferred Format", style = MaterialTheme.typography.labelMedium)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                BookFormat.entries.forEach { option ->
+                    FilterChip(
+                        selected = format == option,
+                        onClick = { format = option },
+                        label = { Text(option.displayName) },
+                    )
+                }
+            }
+
+            Column {
+                val rating = (sliderState.value * 2f).roundToInt() / 2.0
+                val ratingText = if (rating <= 0.0) "Unrated" else "${String.format(Locale.US, "%.1f", rating)} / 5.0"
+                Text("Personal Rating: $ratingText", style = MaterialTheme.typography.labelMedium)
+                Slider(
+                    state = sliderState,
+                    onValueChange = { sliderState.value = it },
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = seriesName,
+                    onValueChange = { seriesName = it },
+                    label = { Text("Series") },
+                    singleLine = true,
+                    modifier = Modifier.weight(2f),
+                )
+                OutlinedTextField(
+                    value = seriesPos,
+                    onValueChange = { seriesPos = it },
+                    label = { Text("#") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = isbn13,
+                    onValueChange = { isbn13 = it },
+                    label = { Text("ISBN-13") },
+                    singleLine = true,
+                    modifier = Modifier.weight(2f),
+                )
+                OutlinedTextField(
+                    value = pages,
+                    onValueChange = { pages = it },
+                    label = { Text("Pages") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            OutlinedTextField(
+                value = notes,
+                onValueChange = { notes = it },
+                label = { Text("Notes / Review") },
+                minLines = 3,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+                Spacer(Modifier.width(8.dp))
+                Button(
+                    onClick = {
+                        val ratingVal = ((sliderState.value * 2f).roundToInt() / 2.0).takeIf { it > 0.0 }
+                        onSave(
+                            book.copy(
+                                title = title.trim(),
+                                author = author.trim(),
+                                seriesName = seriesName.trim().takeIf { it.isNotEmpty() },
+                                seriesPosition = seriesPos.toDoubleOrNull(),
+                                isbn13 = isbn13.trim().takeIf { it.isNotEmpty() },
+                                pageCount = pages.toIntOrNull(),
+                                shelf = shelf,
+                                preferredFormat = format,
+                                personalRating = ratingVal,
+                                notes = notes.trim().takeIf { it.isNotEmpty() },
+                            ),
+                        )
+                    },
+                    enabled = title.isNotBlank(),
+                ) {
+                    Text("Save")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibbyLibraryRow(
+    label: String,
+    statusText: String?,
+    availability: LibraryAvailability?,
+    libraryKey: String,
+    onOpenUrl: (String) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            text = "$label — ${statusText ?: "Not checked yet"}",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        if (availability != null && (availability.ebook != null || availability.audiobook != null)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                availability.ebook?.let { ebook ->
+                    AssistChip(
+                        onClick = { onOpenUrl(LibbyLinks.titleUrl(libraryKey, ebook.overdriveId)) },
+                        label = { Text("Open eBook") },
+                        leadingIcon = {
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                        },
+                    )
+                }
+                availability.audiobook?.let { audio ->
+                    AssistChip(
+                        onClick = { onOpenUrl(LibbyLinks.titleUrl(libraryKey, audio.overdriveId)) },
+                        label = { Text("Open Audio") },
+                        leadingIcon = {
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                        },
+                    )
+                }
+            }
+        }
+    }
+}

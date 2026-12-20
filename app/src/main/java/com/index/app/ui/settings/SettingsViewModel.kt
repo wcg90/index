@@ -1,0 +1,303 @@
+package com.index.app.ui.settings
+
+import android.content.Context
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.index.app.IndexAppContainer
+import com.index.app.data.backup.DailyAutoBackupScheduler
+import com.index.app.data.backup.SafBackupManager
+import com.index.app.data.importer.GoodreadsCsvParser
+import com.index.app.data.importer.LetterboxdImportParser
+import com.index.app.data.preferences.SettingsRepository
+import com.index.app.data.preferences.UserSettings
+import com.index.app.data.radar.RadarSyncScheduler
+import com.index.app.data.repository.IndexRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class SettingsUiState(
+    val settings: UserSettings = UserSettings(),
+    val isBusy: Boolean = false,
+    val busyLabel: String? = null,
+    val dialogTitle: String? = null,
+    val dialogMessage: String? = null,
+)
+
+class SettingsViewModel(
+    private val settingsRepository: SettingsRepository,
+    private val repository: IndexRepository,
+    private val safBackupManager: SafBackupManager,
+    private val dailyAutoBackupScheduler: DailyAutoBackupScheduler,
+    private val radarSyncScheduler: RadarSyncScheduler,
+) : ViewModel() {
+
+    private val isBusy = MutableStateFlow(false)
+    private val busyLabel = MutableStateFlow<String?>(null)
+    private val dialogTitle = MutableStateFlow<String?>(null)
+    private val dialogMessage = MutableStateFlow<String?>(null)
+
+    val uiState: StateFlow<SettingsUiState> = combine(
+        settingsRepository.settingsFlow,
+        isBusy,
+        busyLabel,
+        dialogTitle,
+        dialogMessage,
+    ) { settings, busy, label, title, message ->
+        SettingsUiState(
+            settings = settings,
+            isBusy = busy,
+            busyLabel = label,
+            dialogTitle = title,
+            dialogMessage = message,
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
+
+    fun dismissDialog() {
+        dialogTitle.value = null
+        dialogMessage.value = null
+    }
+
+    fun saveApiKeys(tmdb: String, omdb: String, hardcover: String, letterboxdUsername: String) {
+        viewModelScope.launch {
+            settingsRepository.setTmdbApiKey(tmdb)
+            settingsRepository.setOmdbApiKey(omdb)
+            settingsRepository.setHardcoverToken(hardcover)
+            settingsRepository.setLetterboxdUsername(letterboxdUsername)
+            radarSyncScheduler.syncSchedule()
+            showDialog("Saved", "API keys and Letterboxd username saved locally.")
+        }
+    }
+
+    fun syncHardcoverNow() {
+        viewModelScope.launch {
+            setBusy(true, "Syncing with Hardcover…")
+            val settings = settingsRepository.getSnapshot()
+            repository.syncHardcoverTwoWay(settings.hardcoverToken).fold(
+                onSuccess = { msg -> showDialog("Hardcover Sync", msg) },
+                onFailure = { err -> showDialog("Hardcover Sync Failed", err.message ?: "Unknown error") },
+            )
+            setBusy(false, null)
+        }
+    }
+
+    fun syncLetterboxdRssNow() {
+        viewModelScope.launch {
+            setBusy(true, "Syncing Letterboxd RSS…")
+            val settings = settingsRepository.getSnapshot()
+            if (settings.letterboxdUsername.isBlank()) {
+                setBusy(false, null)
+                showDialog("Username Required", "Save your Letterboxd username first.")
+                return@launch
+            }
+            repository.syncLetterboxdRss(
+                username = settings.letterboxdUsername,
+                tmdbApiKey = settings.tmdbApiKey,
+                omdbApiKey = settings.omdbApiKey,
+            ).fold(
+                onSuccess = { summary ->
+                    settingsRepository.recordLetterboxdSyncTimestamp(System.currentTimeMillis())
+                    showDialog(
+                        "Letterboxd RSS Synced",
+                        "Parsed ${summary.entriesParsed} films: ${summary.importedCount} added, " +
+                            "${summary.updatedCount} updated, ${summary.unchangedCount} unchanged.",
+                    )
+                },
+                onFailure = { err ->
+                    showDialog("Letterboxd RSS Failed", err.message ?: "Unknown error")
+                },
+            )
+            setBusy(false, null)
+        }
+    }
+
+    fun setRadarAlertsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setRadarAlertsEnabled(enabled)
+            radarSyncScheduler.syncSchedule()
+        }
+    }
+
+    fun setHardcoverAutoSync(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.setHardcoverAutoSync(enabled) }
+    }
+
+    fun saveLibraryKeys(pinesKey: String, fultonKey: String) {
+        viewModelScope.launch {
+            settingsRepository.setLibbyPinesKey(pinesKey)
+            settingsRepository.setLibbyFultonKey(fultonKey)
+            showDialog("Saved", "OverDrive / Libby library keys updated.")
+        }
+    }
+
+    fun toggleStreamingProvider(providerId: Int) {
+        viewModelScope.launch {
+            val current = settingsRepository.getSnapshot().selectedStreamingProviderIds
+            val updated = if (providerId in current) current - providerId else current + providerId
+            settingsRepository.setSelectedStreamingProviderIds(updated)
+        }
+    }
+
+    fun setUseDynamicColor(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.setUseDynamicColor(enabled) }
+    }
+
+    fun importGoodreadsCsv(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            setBusy(true, "Importing Goodreads CSV…")
+            runCatching {
+                val csv = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.readText()
+                        ?: error("Unable to read selected file.")
+                }
+                val parsed = GoodreadsCsvParser.parse(csv)
+                repository.importBooks(parsed, "Goodreads")
+            }.fold(
+                onSuccess = { showDialog("Goodreads Import Complete", it.toDisplayMessage()) },
+                onFailure = { showDialog("Goodreads Import Failed", it.message ?: "Unknown error") },
+            )
+            setBusy(false, null)
+        }
+    }
+
+    fun importLetterboxd(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            setBusy(true, "Reading Letterboxd export…")
+            runCatching {
+                val fileName = safBackupManager.resolveDisplayName(uri)
+                val bytes = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: error("Unable to read selected file.")
+                }
+                val films = if (
+                    fileName.endsWith(".zip", ignoreCase = true) ||
+                    LetterboxdImportParser.isZipBytes(bytes)
+                ) {
+                    LetterboxdImportParser.parseZip(bytes.inputStream())
+                } else {
+                    LetterboxdImportParser.parseCsv(String(bytes, Charsets.UTF_8), fileName)
+                }
+
+                val settings = settingsRepository.getSnapshot()
+                repository.importLetterboxd(
+                    films = films,
+                    tmdbApiKey = settings.tmdbApiKey,
+                    omdbApiKey = settings.omdbApiKey,
+                    onProgress = { cur, total ->
+                        busyLabel.value = if (settings.tmdbApiKey.isNotBlank()) {
+                            "Matching Letterboxd films ($cur/$total)…"
+                        } else {
+                            "Importing Letterboxd films ($cur/$total)…"
+                        }
+                    },
+                )
+            }.fold(
+                onSuccess = { showDialog("Letterboxd Import Complete", it.toDisplayMessage()) },
+                onFailure = { showDialog("Letterboxd Import Failed", it.message ?: "Unknown error") },
+            )
+            setBusy(false, null)
+        }
+    }
+
+    fun exportLetterboxdCsv(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            setBusy(true, "Exporting Letterboxd CSV…")
+            repository.exportLetterboxdCsvToUri(context, uri).fold(
+                onSuccess = { count ->
+                    showDialog("Letterboxd Export Complete", "Exported $count watched movies to CSV.")
+                },
+                onFailure = { err ->
+                    showDialog("Export Failed", err.message ?: "Unknown error")
+                },
+            )
+            setBusy(false, null)
+        }
+    }
+
+    fun exportBackup(uri: Uri) {
+        viewModelScope.launch {
+            setBusy(true, "Exporting backup JSON…")
+            safBackupManager.exportToUri(uri).fold(
+                onSuccess = { result ->
+                    settingsRepository.recordAutoBackupSuccess(System.currentTimeMillis())
+                    showDialog("Backup Exported", "Saved ${result.totalItems} items to backup JSON.")
+                },
+                onFailure = { err ->
+                    showDialog("Backup Failed", err.message ?: "Unknown error")
+                },
+            )
+            setBusy(false, null)
+        }
+    }
+
+    fun restoreBackup(uri: Uri) {
+        viewModelScope.launch {
+            setBusy(true, "Restoring backup JSON…")
+            safBackupManager.restoreFromUri(uri).fold(
+                onSuccess = { summary ->
+                    showDialog(
+                        "Restore Complete",
+                        "Restored ${summary.restoredBooks} books, ${summary.restoredWatchItems} movies/TV, " +
+                            "${summary.restoredAuthors} authors (${summary.skippedCount} skipped).",
+                    )
+                },
+                onFailure = { err ->
+                    showDialog("Restore Failed", err.message ?: "Unknown error")
+                },
+            )
+            setBusy(false, null)
+        }
+    }
+
+    fun selectAutoBackupFile(uri: Uri) {
+        viewModelScope.launch {
+            val persisted = safBackupManager.persistSafUriPermission(uri)
+            val name = safBackupManager.resolveDisplayName(uri)
+            if (persisted) {
+                settingsRepository.setAutoBackupTarget(uri.toString(), name, enable = true)
+                dailyAutoBackupScheduler.syncSchedule()
+                showDialog("Auto-Backup Enabled", "Daily rolling JSON backups will write to $name.")
+            } else {
+                showDialog("Permission Required", "Could not persist write access for $name.")
+            }
+        }
+    }
+
+    fun toggleAutoBackup(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setAutoBackupEnabled(enabled)
+            dailyAutoBackupScheduler.syncSchedule()
+        }
+    }
+
+    private fun setBusy(busy: Boolean, label: String?) {
+        isBusy.value = busy
+        busyLabel.value = label
+    }
+
+    private fun showDialog(title: String, message: String) {
+        dialogTitle.value = title
+        dialogMessage.value = message
+    }
+
+    companion object {
+        fun factory(container: IndexAppContainer): ViewModelProvider.Factory =
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T = SettingsViewModel(
+                    settingsRepository = container.settingsRepository,
+                    repository = container.repository,
+                    safBackupManager = container.safBackupManager,
+                    dailyAutoBackupScheduler = container.dailyAutoBackupScheduler,
+                    radarSyncScheduler = container.radarSyncScheduler,
+                ) as T
+            }
+    }
+}
