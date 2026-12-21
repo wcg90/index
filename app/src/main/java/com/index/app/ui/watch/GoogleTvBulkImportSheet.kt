@@ -42,6 +42,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.index.app.data.importer.BulkTitleParser
 import com.index.app.data.importer.ParsedBulkTitle
+import com.index.app.data.importer.SafFileReader
 import com.index.app.data.local.WatchItemEntity
 import com.index.app.data.preferences.UserSettings
 import com.index.app.data.repository.IndexRepository
@@ -80,12 +81,25 @@ fun GoogleTvBulkImportSheet(
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val text = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.readText()
-                }
-                if (!text.isNullOrBlank()) {
-                    rawInput = text
-                }
+                isWorking = true
+                progressLabel = "Reading selected file…"
+                resultMessage = null
+                SafFileReader.readText(context, uri).fold(
+                    onSuccess = { text ->
+                        if (text.isNotBlank()) {
+                            rawInput = text
+                            val count = BulkTitleParser.parseAuto(text).size
+                            resultMessage = "Loaded file ($count titles detected)."
+                        } else {
+                            resultMessage = "Selected file is empty."
+                        }
+                    },
+                    onFailure = { err ->
+                        resultMessage = err.message ?: "Unable to read selected file."
+                    },
+                )
+                progressLabel = null
+                isWorking = false
             }
         }
     }

@@ -10,6 +10,7 @@ import com.index.app.data.backup.DailyAutoBackupScheduler
 import com.index.app.data.backup.SafBackupManager
 import com.index.app.data.importer.GoodreadsCsvParser
 import com.index.app.data.importer.LetterboxdImportParser
+import com.index.app.data.importer.SafFileReader
 import com.index.app.data.preferences.SettingsRepository
 import com.index.app.data.preferences.UserSettings
 import com.index.app.data.radar.RadarSyncScheduler
@@ -153,10 +154,7 @@ class SettingsViewModel(
         viewModelScope.launch {
             setBusy(true, "Importing Goodreads CSV…")
             runCatching {
-                val csv = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.readText()
-                        ?: error("Unable to read selected file.")
-                }
+                val csv = SafFileReader.readText(context, uri).getOrThrow()
                 val parsed = GoodreadsCsvParser.parse(csv)
                 repository.importBooks(parsed, "Goodreads")
             }.fold(
@@ -172,10 +170,7 @@ class SettingsViewModel(
             setBusy(true, "Reading Letterboxd export…")
             runCatching {
                 val fileName = safBackupManager.resolveDisplayName(uri)
-                val bytes = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: error("Unable to read selected file.")
-                }
+                val bytes = SafFileReader.readBytes(context, uri).getOrThrow()
                 val films = if (
                     fileName.endsWith(".zip", ignoreCase = true) ||
                     LetterboxdImportParser.isZipBytes(bytes)
