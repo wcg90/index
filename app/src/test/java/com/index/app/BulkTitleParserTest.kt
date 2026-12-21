@@ -140,4 +140,23 @@ class BulkTitleParserTest {
         assertEquals(WatchShelf.WATCHLIST, sourceCode.shelf)
         assertFalse(sourceCode.onGoogleTv)
     }
+
+    @Test
+    fun unwrapsSingleColumnQuotedCsvExportedFromGoogleSheets() {
+        val csv = """
+            "title,year,media_type,source,tmdb_id,status"
+            "Crystal Lake,,TV,Google TV Watchlist,,watchlist"
+            "Cape Fear,,TV,Sofa Export,277439,finished"
+        """.trimIndent()
+
+        val parsed = BulkTitleParser.parseAuto(csv)
+        assertEquals(2, parsed.size)
+        assertEquals("Crystal Lake", parsed[0].title)
+        assertEquals(MediaType.TV, parsed[0].mediaTypeHint)
+        assertTrue(parsed[0].onGoogleTv)
+        assertEquals("Cape Fear", parsed[1].title)
+        assertEquals(277439, parsed[1].tmdbId)
+        assertEquals(WatchShelf.WATCHED, parsed[1].shelf)
+        assertFalse(parsed[1].onGoogleTv)
+    }
 }

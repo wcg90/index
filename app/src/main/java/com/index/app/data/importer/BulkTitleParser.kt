@@ -55,7 +55,8 @@ object BulkTitleParser {
     }
 
     fun parseGooglePlayCsv(csvContent: String): List<ParsedBulkTitle> {
-        val records = CsvParser.parse(csvContent)
+        val normalizedCsv = unwrapSingleColumnCsv(csvContent)
+        val records = CsvParser.parse(normalizedCsv)
         val parsed = records.mapNotNull { rawRow ->
             val row = rawRow.entries.associate { (k, v) -> k.trim().lowercase(Locale.ROOT) to v.trim() }
 
@@ -200,6 +201,19 @@ object BulkTitleParser {
         "watching", "in_progress", "currently_watching" -> WatchShelf.WATCHING
         "up_next", "up next" -> WatchShelf.UP_NEXT
         else -> WatchShelf.WATCHLIST
+    }
+
+    private fun unwrapSingleColumnCsv(content: String): String {
+        val rows = CsvParser.parseRows(content).filter { row -> row.any { it.isNotBlank() } }
+        if (rows.isEmpty() || rows.any { it.size != 1 }) return content
+        val header = rows.first().first().trim().lowercase(Locale.ROOT)
+        val looksLikeCsvHeader = header.contains(",") &&
+            (header.contains("title") || header.contains("name"))
+        return if (looksLikeCsvHeader) {
+            rows.joinToString("\n") { it.first() }
+        } else {
+            content
+        }
     }
 
     private fun looksLikeGooglePlayCsv(content: String): Boolean {
