@@ -2,12 +2,16 @@ package com.index.app.data.repository
 
 import android.content.Context
 import android.net.Uri
+import androidx.room.withTransaction
 import com.index.app.data.backup.IndexBackupPayload
 import com.index.app.data.backup.RestoreSummary
 import com.index.app.data.backup.toBackupAuthor
 import com.index.app.data.backup.toBackupBook
 import com.index.app.data.backup.toBackupWatchItem
 import com.index.app.data.backup.toEntityOrNull
+import com.index.app.data.importer.BookDeduplicator
+import com.index.app.data.importer.DuplicateBooksPreview
+import com.index.app.data.importer.DuplicateMergeSummary
 import com.index.app.data.importer.ImportSummary
 import com.index.app.data.importer.LetterboxdImportParser
 import com.index.app.data.importer.ParsedLetterboxdFilm
@@ -104,6 +108,10 @@ class IndexRepository(
         for (remote in remoteBooks) {
             val hcId = remote.bookId.toString()
             val match = localBooks.firstOrNull { it.hardcoverId == hcId }
+                ?: localBooks.firstOrNull {
+                    val remoteBase = BookDeduplicator.normalizeBaseTitle(remote.title)
+                    remoteBase.isNotEmpty() && BookDeduplicator.normalizeBaseTitle(it.title) == remoteBase
+                }
                 ?: localBooks.firstOrNull {
                     bookKey(it.title, it.author) == bookKey(remote.title, remote.author)
                 }
@@ -252,24 +260,71 @@ class IndexRepository(
         updated
     }
 
+    suspend fun previewDuplicateBooks(): DuplicateBooksPreview {
+        val books = bookDao.getAllSnapshot()
+        val groups = BookDeduplicator.findDuplicateGroups(books)
+        val extraRows = groups.sumOf { it.size - 1 }
+        return DuplicateBooksPreview(groupCount = groups.size, duplicateRowCount = extraRows)
+    }
+
+    suspend fun mergeDuplicateBooks(): DuplicateMergeSummary = database.withTransaction {
+        val books = bookDao.getAllSnapshot()
+        val groups = BookDeduplicator.findDuplicateGroups(books)
+        val groupedIds = mutableSetOf<Long>()
+        var rowsRemoved = 0
+
+        for (group in groups) {
+            val plan = BookDeduplicator.mergeGroup(group)
+            bookDao.update(plan.merged)
+            plan.idsToDelete.forEach { id ->
+                bookDao.deleteById(id)
+                rowsRemoved++
+            }
+            group.forEach { groupedIds.add(it.id) }
+        }
+
+        var authorsNormalized = 0
+        for (book in books) {
+            if (book.id in groupedIds) continue
+            val cleanAuthor = BookDeduplicator.normalizeAuthor(book.author)
+            if (cleanAuthor != book.author) {
+                bookDao.update(book.copy(author = cleanAuthor))
+                authorsNormalized++
+            }
+        }
+
+        DuplicateMergeSummary(
+            groupsMerged = groups.size,
+            rowsRemoved = rowsRemoved,
+            authorsNormalized = authorsNormalized,
+        )
+    }
+
     suspend fun importBooks(parsedBooks: List<BookEntity>, sourceName: String): ImportSummary {
         val existing = bookDao.getAllSnapshot()
         val existingIsbns = existing.mapNotNull { it.isbn13?.takeIf { s -> s.isNotBlank() } }.toMutableSet()
-        val existingKeys = existing.map { bookKey(it.title, it.author) }.toMutableSet()
+        val existingHardcoverIds = existing.mapNotNull { it.hardcoverId?.takeIf { s -> s.isNotBlank() } }.toMutableSet()
+        val existingBaseTitles = existing.mapNotNull { BookDeduplicator.normalizeBaseTitle(it.title).takeIf { s -> s.isNotEmpty() } }.toMutableSet()
 
         val toInsert = mutableListOf<BookEntity>()
         var duplicates = 0
 
         for (book in parsedBooks) {
-            val isbn = book.isbn13?.takeIf { it.isNotBlank() }
-            val key = bookKey(book.title, book.author)
-            if ((isbn != null && isbn in existingIsbns) || key in existingKeys) {
+            val normalizedBook = book.copy(author = BookDeduplicator.normalizeAuthor(book.author))
+            val isbn = normalizedBook.isbn13?.takeIf { it.isNotBlank() }
+            val hcId = normalizedBook.hardcoverId?.takeIf { it.isNotBlank() }
+            val baseTitle = BookDeduplicator.normalizeBaseTitle(normalizedBook.title)
+            if ((isbn != null && isbn in existingIsbns) ||
+                (hcId != null && hcId in existingHardcoverIds) ||
+                (baseTitle.isNotEmpty() && baseTitle in existingBaseTitles)
+            ) {
                 duplicates++
                 continue
             }
             if (isbn != null) existingIsbns.add(isbn)
-            existingKeys.add(key)
-            toInsert.add(book)
+            if (hcId != null) existingHardcoverIds.add(hcId)
+            if (baseTitle.isNotEmpty()) existingBaseTitles.add(baseTitle)
+            toInsert.add(normalizedBook)
         }
 
         if (toInsert.isNotEmpty()) {

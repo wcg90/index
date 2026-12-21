@@ -89,7 +89,8 @@ class HardcoverClient(
                             pages
                             release_year
                             image { url }
-                            contributions(limit: 1) {
+                            contributions(limit: 5) {
+                              contribution
                               author { name }
                             }
                           }
@@ -280,8 +281,15 @@ class HardcoverClient(
                 val bookObj = obj["book"].objOrNull() ?: return@mapNotNull null
                 val title = bookObj["title"].strOrNull()?.takeIf { it.isNotBlank() }
                     ?: return@mapNotNull null
-                val author = bookObj["contributions"].arrOrNull()?.firstOrNull().objOrNull()
-                    ?.get("author").objOrNull()?.get("name").strOrNull().orEmpty()
+                val contributions = bookObj["contributions"].arrOrNull().orEmpty().mapNotNull { it.objOrNull() }
+                val primaryContribution = contributions.firstOrNull { contrib ->
+                    val role = contrib["contribution"].strOrNull()?.trim()
+                    (role.isNullOrEmpty() || role.equals("Author", ignoreCase = true)) &&
+                        !contrib["author"].objOrNull()?.get("name").strOrNull().isNullOrBlank()
+                } ?: contributions.firstOrNull { contrib ->
+                    !contrib["author"].objOrNull()?.get("name").strOrNull().isNullOrBlank()
+                }
+                val author = primaryContribution?.get("author").objOrNull()?.get("name").strOrNull().orEmpty()
                 HardcoverUserBook(
                     userBookId = ubId,
                     bookId = bookId,

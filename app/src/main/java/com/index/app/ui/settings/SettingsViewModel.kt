@@ -30,6 +30,7 @@ data class SettingsUiState(
     val busyLabel: String? = null,
     val dialogTitle: String? = null,
     val dialogMessage: String? = null,
+    val pendingDedupeMessage: String? = null,
 )
 
 class SettingsViewModel(
@@ -44,26 +45,71 @@ class SettingsViewModel(
     private val busyLabel = MutableStateFlow<String?>(null)
     private val dialogTitle = MutableStateFlow<String?>(null)
     private val dialogMessage = MutableStateFlow<String?>(null)
+    private val pendingDedupeMessage = MutableStateFlow<String?>(null)
 
     val uiState: StateFlow<SettingsUiState> = combine(
         settingsRepository.settingsFlow,
         isBusy,
         busyLabel,
-        dialogTitle,
-        dialogMessage,
-    ) { settings, busy, label, title, message ->
+        combine(dialogTitle, dialogMessage) { t, m -> t to m },
+        pendingDedupeMessage,
+    ) { settings, busy, label, dialog, dedupeMsg ->
         SettingsUiState(
             settings = settings,
             isBusy = busy,
             busyLabel = label,
-            dialogTitle = title,
-            dialogMessage = message,
+            dialogTitle = dialog.first,
+            dialogMessage = dialog.second,
+            pendingDedupeMessage = dedupeMsg,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
 
     fun dismissDialog() {
         dialogTitle.value = null
         dialogMessage.value = null
+    }
+
+    fun checkDuplicateBooks() {
+        viewModelScope.launch {
+            val preview = repository.previewDuplicateBooks()
+            if (preview.duplicateRowCount == 0) {
+                showDialog("No Duplicates Found", "Your Books library is already clean.")
+            } else {
+                pendingDedupeMessage.value =
+                    "Found ${preview.duplicateRowCount} duplicate book entr" +
+                        "${if (preview.duplicateRowCount == 1) "y" else "ies"} across " +
+                        "${preview.groupCount} title${if (preview.groupCount == 1) "" else "s"}. " +
+                        "Merge them now? Ratings, covers, ISBNs, Hardcover links, Libby status, and notes will be preserved."
+            }
+        }
+    }
+
+    fun cancelMergeDuplicateBooks() {
+        pendingDedupeMessage.value = null
+    }
+
+    fun confirmMergeDuplicateBooks() {
+        viewModelScope.launch {
+            pendingDedupeMessage.value = null
+            setBusy(true, "Merging duplicate books…")
+            runCatching {
+                repository.mergeDuplicateBooks()
+            }.fold(
+                onSuccess = { summary ->
+                    val extra = if (summary.authorsNormalized > 0) {
+                        " Normalized spacing on ${summary.authorsNormalized} author name(s)."
+                    } else ""
+                    showDialog(
+                        "Books Merged",
+                        "Merged ${summary.groupsMerged} title(s) and removed ${summary.rowsRemoved} duplicate row(s).$extra",
+                    )
+                },
+                onFailure = { err ->
+                    showDialog("Merge Failed", err.message ?: "Unknown error")
+                },
+            )
+            setBusy(false, null)
+        }
     }
 
     fun saveApiKeys(tmdb: String, omdb: String, hardcover: String, letterboxdUsername: String) {

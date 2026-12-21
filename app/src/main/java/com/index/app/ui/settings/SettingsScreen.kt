@@ -364,6 +364,13 @@ fun SettingsScreen(
             ) {
                 Text("Import Watchlist / CSV (Google TV & Sofa)")
             }
+            OutlinedButton(
+                onClick = viewModel::checkDuplicateBooks,
+                enabled = !state.isBusy,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Merge Duplicate Books")
+            }
         }
 
         // SAF JSON Backup & Auto-Backup
@@ -473,6 +480,24 @@ fun SettingsScreen(
                 )
             }
         }
+    }
+
+    if (state.pendingDedupeMessage != null) {
+        AlertDialog(
+            onDismissRequest = viewModel::cancelMergeDuplicateBooks,
+            title = { Text("Merge Duplicate Books?") },
+            text = { Text(state.pendingDedupeMessage!!) },
+            confirmButton = {
+                TextButton(onClick = viewModel::confirmMergeDuplicateBooks) {
+                    Text("Merge")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::cancelMergeDuplicateBooks) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 
     if (state.dialogTitle != null && state.dialogMessage != null) {

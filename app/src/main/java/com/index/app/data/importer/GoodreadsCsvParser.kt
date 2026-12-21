@@ -21,7 +21,7 @@ object GoodreadsCsvParser {
             if (rawTitle.isEmpty()) return@mapNotNull null
 
             val (cleanTitle, seriesName, seriesPosition) = extractSeries(rawTitle)
-            val author = row["Author"]?.trim().orEmpty()
+            val author = BookDeduplicator.normalizeAuthor(row["Author"].orEmpty())
             val isbn13 = cleanExcelWrappedIsbn(row["ISBN13"])
             val myRatingRaw = row["My Rating"]?.toDoubleOrNull()
             val personalRating = myRatingRaw?.takeIf { it > 0.0 }?.coerceIn(0.5, 5.0)
