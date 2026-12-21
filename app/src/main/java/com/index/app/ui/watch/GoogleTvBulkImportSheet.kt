@@ -75,6 +75,7 @@ fun GoogleTvBulkImportSheet(
     var isWorking by remember { mutableStateOf(false) }
     var progressLabel by remember { mutableStateOf<String?>(null) }
     var resultMessage by remember { mutableStateOf<String?>(null) }
+    var importSummaryText by remember { mutableStateOf<String?>(null) }
 
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -122,7 +123,19 @@ fun GoogleTvBulkImportSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            if (resolvedEntries.isEmpty()) {
+            if (importSummaryText != null) {
+                Text(
+                    text = importSummaryText!!,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    Button(onClick = onDismiss) { Text("Done") }
+                }
+            } else if (resolvedEntries.isEmpty()) {
                 OutlinedButton(
                     onClick = {
                         filePicker.launch(
@@ -295,19 +308,26 @@ fun GoogleTvBulkImportSheet(
                                 isWorking = true
                                 val chosen = resolvedEntries.filter { it.selected }
                                 var imported = 0
+                                var duplicates = 0
+                                var failed = 0
                                 chosen.forEachIndexed { idx, entry ->
                                     progressLabel = "Importing ${idx + 1}/${chosen.size}…"
                                     val match = entry.match
                                     if (match != null) {
-                                        repository.addWatchItemFromTmdb(
+                                        repository.addWatchItemFromTmdbWithStatus(
                                             result = match,
                                             tmdbApiKey = settings.tmdbApiKey,
                                             omdbApiKey = settings.omdbApiKey,
                                             shelf = entry.source.shelf,
                                             onGoogleTv = entry.source.onGoogleTv,
+                                        ).fold(
+                                            onSuccess = { (_, inserted) ->
+                                                if (inserted) imported++ else duplicates++
+                                            },
+                                            onFailure = { failed++ },
                                         )
                                     } else {
-                                        repository.importWatchItems(
+                                        val summary = repository.importWatchItems(
                                             listOf(
                                                 WatchItemEntity(
                                                     mediaType = entry.source.mediaTypeHint ?: MediaType.MOVIE,
@@ -319,12 +339,18 @@ fun GoogleTvBulkImportSheet(
                                             ),
                                             sourceName = "Bulk Import",
                                         )
+                                        imported += summary.importedCount
+                                        duplicates += summary.duplicateCount
                                     }
-                                    imported++
                                 }
                                 isWorking = false
                                 progressLabel = null
-                                onDismiss()
+                                importSummaryText = buildString {
+                                    append("Import complete: $imported added")
+                                    if (duplicates > 0) append(", $duplicates skipped as duplicates")
+                                    if (failed > 0) append(", $failed failed")
+                                    append(".")
+                                }
                             }
                         },
                     ) {

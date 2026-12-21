@@ -20,12 +20,18 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.LocalLibrary
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -33,9 +39,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,118 +70,170 @@ fun BooksScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var selectedBook by remember { mutableStateOf<BookEntity?>(null) }
+    var sortMenuExpanded by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        OutlinedTextField(
-            value = state.searchQuery,
-            onValueChange = viewModel::updateSearchQuery,
-            placeholder = { Text("Search title, author, or series…") },
-            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-            trailingIcon = {
-                if (state.searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { viewModel.updateSearchQuery("") }) {
-                        Icon(Icons.Filled.Close, contentDescription = "Clear search")
+    LaunchedEffect(state.statusMessage) {
+        state.statusMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearStatusMessage()
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            OutlinedTextField(
+                value = state.searchQuery,
+                onValueChange = viewModel::updateSearchQuery,
+                placeholder = { Text("Search title, author, or series…") },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (state.searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { viewModel.updateSearchQuery("") }) {
+                            Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                        }
                     }
-                }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-        )
-
-        // Shelf filters + Series grouping toggle
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            FilterChip(
-                selected = state.selectedShelf == null,
-                onClick = { viewModel.selectShelf(null) },
-                label = { Text("All (${state.allBooks.size})") },
-            )
-            BookShelf.entries.forEach { shelf ->
-                val count = state.allBooks.count { it.shelf == shelf }
-                FilterChip(
-                    selected = state.selectedShelf == shelf,
-                    onClick = { viewModel.selectShelf(if (state.selectedShelf == shelf) null else shelf) },
-                    label = { Text("${shelf.displayName} ($count)") },
-                )
-            }
-            FilterChip(
-                selected = state.groupBySeries,
-                onClick = viewModel::toggleGroupBySeries,
-                leadingIcon = {
-                    Icon(Icons.Filled.Layers, contentDescription = null, modifier = Modifier.size(16.dp))
                 },
-                label = { Text("Group Series") },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
             )
-        }
 
-        // Format filter chips
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            BookFormat.entries.forEach { format ->
+            // Shelf filters + Series grouping toggle
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 FilterChip(
-                    selected = state.selectedFormat == format,
-                    onClick = {
-                        viewModel.selectFormat(if (state.selectedFormat == format) null else format)
+                    selected = state.selectedShelf == null,
+                    onClick = { viewModel.selectShelf(null) },
+                    label = { Text("All (${state.allBooks.size})") },
+                )
+                BookShelf.entries.forEach { shelf ->
+                    val count = state.allBooks.count { it.shelf == shelf }
+                    FilterChip(
+                        selected = state.selectedShelf == shelf,
+                        onClick = { viewModel.selectShelf(if (state.selectedShelf == shelf) null else shelf) },
+                        label = { Text("${shelf.displayName} ($count)") },
+                    )
+                }
+                FilterChip(
+                    selected = state.groupBySeries,
+                    onClick = viewModel::toggleGroupBySeries,
+                    leadingIcon = {
+                        Icon(Icons.Filled.Layers, contentDescription = null, modifier = Modifier.size(16.dp))
                     },
-                    label = { Text(format.displayName) },
+                    label = { Text("Group Series") },
                 )
             }
-        }
 
-        if (state.filteredBooks.isEmpty()) {
-            EmptyBooksState(
-                hasAnyBooks = state.allBooks.isNotEmpty(),
-                onOpenAdd = onOpenAdd,
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+            // Sort, batch Libby check & Format filter chips
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (state.groupBySeries) {
-                    val grouped = state.filteredBooks.groupBy {
-                        it.seriesName?.takeIf { s -> s.isNotBlank() } ?: "Standalone"
-                    }
-                    val sortedGroups = grouped.entries.sortedWith(
-                        compareBy<Map.Entry<String, List<BookEntity>>> { it.key == "Standalone" }
-                            .thenBy { it.key.lowercase(Locale.ROOT) },
+                Box {
+                    AssistChip(
+                        onClick = { sortMenuExpanded = true },
+                        leadingIcon = {
+                            Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        label = { Text("Sort: ${state.selectedSort.displayName}") },
                     )
-                    sortedGroups.forEach { (groupTitle, itemsInGroup) ->
-                        item(key = "header_$groupTitle") {
-                            Text(
-                                text = "$groupTitle (${itemsInGroup.size})",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
+                    DropdownMenu(
+                        expanded = sortMenuExpanded,
+                        onDismissRequest = { sortMenuExpanded = false },
+                    ) {
+                        BookSort.entries.forEach { option ->
+                            DropdownMenuItem(
+                                text = { Text(option.displayName) },
+                                onClick = {
+                                    viewModel.selectSort(option)
+                                    sortMenuExpanded = false
+                                },
                             )
                         }
-                        val sortedItems = itemsInGroup.sortedBy { it.seriesPosition ?: Double.MAX_VALUE }
-                        items(sortedItems, key = { it.id }) { book ->
+                    }
+                }
+                AssistChip(
+                    onClick = viewModel::checkLibbyForUpNext,
+                    enabled = !state.isBatchCheckingLibby,
+                    leadingIcon = {
+                        if (state.isBatchCheckingLibby) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Filled.LocalLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                    },
+                    label = { Text("Check Libby") },
+                )
+                BookFormat.entries.forEach { format ->
+                    FilterChip(
+                        selected = state.selectedFormat == format,
+                        onClick = {
+                            viewModel.selectFormat(if (state.selectedFormat == format) null else format)
+                        },
+                        label = { Text(format.displayName) },
+                    )
+                }
+            }
+
+            if (state.filteredBooks.isEmpty()) {
+                EmptyBooksState(
+                    hasAnyBooks = state.allBooks.isNotEmpty(),
+                    onOpenAdd = onOpenAdd,
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (state.groupBySeries) {
+                        val grouped = state.filteredBooks.groupBy {
+                            it.seriesName?.takeIf { s -> s.isNotBlank() } ?: "Standalone"
+                        }
+                        val sortedGroups = grouped.entries.sortedWith(
+                            compareBy<Map.Entry<String, List<BookEntity>>> { it.key == "Standalone" }
+                                .thenBy { it.key.lowercase(Locale.ROOT) },
+                        )
+                        sortedGroups.forEach { (groupTitle, itemsInGroup) ->
+                            item(key = "header_$groupTitle") {
+                                Text(
+                                    text = "$groupTitle (${itemsInGroup.size})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
+                                )
+                            }
+                            val sortedItems = itemsInGroup.sortedBy { it.seriesPosition ?: Double.MAX_VALUE }
+                            items(sortedItems, key = { it.id }) { book ->
+                                BookCard(book = book, onClick = { selectedBook = book })
+                            }
+                        }
+                    } else {
+                        items(state.filteredBooks, key = { it.id }) { book ->
                             BookCard(book = book, onClick = { selectedBook = book })
                         }
                     }
-                } else {
-                    items(state.filteredBooks, key = { it.id }) { book ->
-                        BookCard(book = book, onClick = { selectedBook = book })
-                    }
                 }
             }
         }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
     }
 
     selectedBook?.let { book ->

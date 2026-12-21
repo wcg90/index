@@ -17,13 +17,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -64,6 +70,9 @@ fun SettingsScreen(
     val tmdbState = rememberTextFieldState(settings.tmdbApiKey)
     val omdbState = rememberTextFieldState(settings.omdbApiKey)
     val hardcoverState = rememberTextFieldState(settings.hardcoverToken)
+    var showTmdb by remember { mutableStateOf(false) }
+    var showOmdb by remember { mutableStateOf(false) }
+    var showHardcover by remember { mutableStateOf(false) }
     var letterboxdUsername by remember { mutableStateOf(settings.letterboxdUsername) }
     var pinesKey by remember { mutableStateOf(settings.libbyPinesKey) }
     var fultonKey by remember { mutableStateOf(settings.libbyFultonKey) }
@@ -146,16 +155,43 @@ fun SettingsScreen(
             OutlinedSecureTextField(
                 state = tmdbState,
                 label = { Text("TMDB API Key or Bearer Token") },
+                textObfuscationMode = if (showTmdb) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
+                trailingIcon = {
+                    IconButton(onClick = { showTmdb = !showTmdb }) {
+                        Icon(
+                            imageVector = if (showTmdb) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                            contentDescription = if (showTmdb) "Hide key" else "Show key",
+                        )
+                    }
+                },
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedSecureTextField(
                 state = omdbState,
                 label = { Text("OMDb API Key (RT / IMDb / Metacritic)") },
+                textObfuscationMode = if (showOmdb) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
+                trailingIcon = {
+                    IconButton(onClick = { showOmdb = !showOmdb }) {
+                        Icon(
+                            imageVector = if (showOmdb) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                            contentDescription = if (showOmdb) "Hide key" else "Show key",
+                        )
+                    }
+                },
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedSecureTextField(
                 state = hardcoverState,
                 label = { Text("Hardcover Personal Access Token") },
+                textObfuscationMode = if (showHardcover) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
+                trailingIcon = {
+                    IconButton(onClick = { showHardcover = !showHardcover }) {
+                        Icon(
+                            imageVector = if (showHardcover) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                            contentDescription = if (showHardcover) "Hide token" else "Show token",
+                        )
+                    }
+                },
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
@@ -199,6 +235,25 @@ fun SettingsScreen(
                     modifier = Modifier.weight(1f),
                 ) {
                     Text("Sync Letterboxd")
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = viewModel::refreshMissingWatchMetadata,
+                    enabled = settings.tmdbApiKey.isNotBlank() && !state.isBusy,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Backfill TMDB/OMDb")
+                }
+                OutlinedButton(
+                    onClick = viewModel::checkLibbyForUpNext,
+                    enabled = !state.isBusy,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Check Libby")
                 }
             }
             settings.lastLetterboxdSyncAt?.let { ts ->
@@ -355,13 +410,27 @@ fun SettingsScreen(
                 )
             }
 
-            OutlinedButton(
-                onClick = {
-                    autoBackupTargetLauncher.launch(SafBackupManager.DEFAULT_AUTO_BACKUP_FILENAME)
-                },
+            Row(
                 modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(if (settings.hasAutoBackupTarget) "Change Auto-Backup File" else "Choose Auto-Backup File")
+                if (settings.hasAutoBackupTarget) {
+                    Button(
+                        onClick = viewModel::runAutoBackupNow,
+                        enabled = !state.isBusy,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Back Up Now")
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        autoBackupTargetLauncher.launch(SafBackupManager.DEFAULT_AUTO_BACKUP_FILENAME)
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(if (settings.hasAutoBackupTarget) "Change File" else "Choose Auto-Backup File")
+                }
             }
 
             settings.lastAutoBackupAt?.let { ts ->

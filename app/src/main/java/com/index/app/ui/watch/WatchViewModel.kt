@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 enum class WatchSpecialFilter {
     ALL,
@@ -25,12 +26,22 @@ enum class WatchSpecialFilter {
     ON_GOOGLE_TV,
 }
 
+enum class WatchSort(val displayName: String) {
+    RECENTLY_ADDED("Added"),
+    TITLE("Title A–Z"),
+    MY_RATING("My Rating"),
+    RT_SCORE("RT %"),
+    IMDB_SCORE("IMDb"),
+    RELEASE_YEAR("Year"),
+}
+
 data class WatchUiState(
     val allItems: List<WatchItemEntity> = emptyList(),
     val filteredItems: List<WatchItemEntity> = emptyList(),
     val selectedShelf: WatchShelf? = null,
     val specialFilter: WatchSpecialFilter = WatchSpecialFilter.ALL,
     val selectedProviderId: Int? = null,
+    val selectedSort: WatchSort = WatchSort.RECENTLY_ADDED,
     val searchQuery: String = "",
     val remoteResults: List<WatchSearchResult> = emptyList(),
     val isSearchingRemote: Boolean = false,
@@ -48,6 +59,7 @@ class WatchViewModel(
     private val selectedShelf = MutableStateFlow<WatchShelf?>(null)
     private val specialFilter = MutableStateFlow(WatchSpecialFilter.ALL)
     private val selectedProviderId = MutableStateFlow<Int?>(null)
+    private val selectedSort = MutableStateFlow(WatchSort.RECENTLY_ADDED)
     private val searchQuery = MutableStateFlow("")
     private val remoteResults = MutableStateFlow<List<WatchSearchResult>>(emptyList())
     private val isSearchingRemote = MutableStateFlow(false)
@@ -59,9 +71,10 @@ class WatchViewModel(
         selectedShelf,
         specialFilter,
         selectedProviderId,
+        selectedSort,
         searchQuery,
-    ) { shelf, special, providerId, query ->
-        FilterParams(shelf, special, providerId, query)
+    ) { shelf, special, providerId, sort, query ->
+        FilterParams(shelf, special, providerId, sort, query)
     }
 
     private val remoteFlow = combine(
@@ -81,12 +94,14 @@ class WatchViewModel(
         remoteFlow,
     ) { items, settings, filter, remote ->
         val filtered = applyFilters(items, settings, filter)
+        val sorted = applySort(filtered, filter.sort)
         WatchUiState(
             allItems = items,
-            filteredItems = filtered,
+            filteredItems = sorted,
             selectedShelf = filter.shelf,
             specialFilter = filter.special,
             selectedProviderId = filter.providerId,
+            selectedSort = filter.sort,
             searchQuery = filter.query,
             remoteResults = remote.results,
             isSearchingRemote = remote.searching,
@@ -101,11 +116,11 @@ class WatchViewModel(
         settings: UserSettings,
         filter: FilterParams,
     ): List<WatchItemEntity> {
-        val q = filter.query.trim().lowercase()
+        val q = filter.query.trim().lowercase(Locale.ROOT)
         val subscribedIds = settings.selectedStreamingProviderIds
         return items.filter { item ->
             val shelfMatch = filter.shelf == null || item.shelf == filter.shelf
-            val queryMatch = q.isEmpty() || item.title.lowercase().contains(q)
+            val queryMatch = q.isEmpty() || item.title.lowercase(Locale.ROOT).contains(q)
             val providers = IndexRepository.decodeProviders(item.streamingProvidersJson)
             val specialMatch = when (filter.special) {
                 WatchSpecialFilter.ALL -> true
@@ -116,6 +131,27 @@ class WatchViewModel(
             val providerMatch = filter.providerId == null || providers.any { it.providerId == filter.providerId }
             shelfMatch && queryMatch && specialMatch && providerMatch
         }
+    }
+
+    private fun applySort(items: List<WatchItemEntity>, sort: WatchSort): List<WatchItemEntity> = when (sort) {
+        WatchSort.RECENTLY_ADDED -> items.sortedByDescending { it.addedAtEpochMs }
+        WatchSort.TITLE -> items.sortedBy { it.title.lowercase(Locale.ROOT) }
+        WatchSort.MY_RATING -> items.sortedWith(
+            compareByDescending<WatchItemEntity> { it.personalRating ?: -1.0 }
+                .thenBy { it.title.lowercase(Locale.ROOT) },
+        )
+        WatchSort.RT_SCORE -> items.sortedWith(
+            compareByDescending<WatchItemEntity> { it.rtScore ?: -1 }
+                .thenBy { it.title.lowercase(Locale.ROOT) },
+        )
+        WatchSort.IMDB_SCORE -> items.sortedWith(
+            compareByDescending<WatchItemEntity> { it.imdbScore ?: -1.0 }
+                .thenBy { it.title.lowercase(Locale.ROOT) },
+        )
+        WatchSort.RELEASE_YEAR -> items.sortedWith(
+            compareByDescending<WatchItemEntity> { it.releaseYear ?: -1 }
+                .thenBy { it.title.lowercase(Locale.ROOT) },
+        )
     }
 
     fun selectShelf(shelf: WatchShelf?) {
@@ -134,6 +170,10 @@ class WatchViewModel(
         if (providerId != null) {
             specialFilter.value = WatchSpecialFilter.ALL
         }
+    }
+
+    fun selectSort(sort: WatchSort) {
+        selectedSort.value = sort
     }
 
     fun updateSearchQuery(query: String) {
@@ -233,10 +273,40 @@ class WatchViewModel(
         }
     }
 
+    fun refreshMissingMetadata() {
+        viewModelScope.launch {
+            if (isRefreshingMetadata.value) return@launch
+            val settings = settingsRepository.getSnapshot()
+            if (settings.tmdbApiKey.isBlank()) {
+                statusMessage.value = "Add your TMDB API key in Settings first."
+                return@launch
+            }
+            isRefreshingMetadata.value = true
+            statusMessage.value = "Refreshing missing metadata…"
+            repository.refreshMissingWatchMetadata(
+                mediaType = mediaType,
+                tmdbApiKey = settings.tmdbApiKey,
+                omdbApiKey = settings.omdbApiKey,
+            ).fold(
+                onSuccess = { summary ->
+                    statusMessage.value = if (summary.checked == 0) {
+                        "All titles already have metadata."
+                    } else {
+                        "Updated ${summary.updated}/${summary.checked} title(s)" +
+                            if (summary.failed > 0) " (${summary.failed} failed)." else "."
+                    }
+                },
+                onFailure = { statusMessage.value = it.message ?: "Refresh failed" },
+            )
+            isRefreshingMetadata.value = false
+        }
+    }
+
     private data class FilterParams(
         val shelf: WatchShelf?,
         val special: WatchSpecialFilter,
         val providerId: Int?,
+        val sort: WatchSort,
         val query: String,
     )
 

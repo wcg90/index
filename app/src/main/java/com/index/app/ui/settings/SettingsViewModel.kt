@@ -253,15 +253,115 @@ class SettingsViewModel(
 
     fun selectAutoBackupFile(uri: Uri) {
         viewModelScope.launch {
+            setBusy(true, "Setting up auto-backup…")
             val persisted = safBackupManager.persistSafUriPermission(uri)
             val name = safBackupManager.resolveDisplayName(uri)
             if (persisted) {
                 settingsRepository.setAutoBackupTarget(uri.toString(), name, enable = true)
                 dailyAutoBackupScheduler.syncSchedule()
-                showDialog("Auto-Backup Enabled", "Daily rolling JSON backups will write to $name.")
+                safBackupManager.exportToUri(uri).fold(
+                    onSuccess = { result ->
+                        settingsRepository.recordAutoBackupSuccess(System.currentTimeMillis())
+                        showDialog(
+                            "Auto-Backup Enabled",
+                            "Backed up ${result.totalItems} items to $name now. Daily auto-backups are scheduled.",
+                        )
+                    },
+                    onFailure = { err ->
+                        val msg = err.message ?: "Unknown error"
+                        settingsRepository.recordAutoBackupError(msg)
+                        showDialog("Auto-Backup Enabled", "File saved, but initial write failed: $msg")
+                    },
+                )
             } else {
                 showDialog("Permission Required", "Could not persist write access for $name.")
             }
+            setBusy(false, null)
+        }
+    }
+
+    fun runAutoBackupNow() {
+        viewModelScope.launch {
+            val settings = settingsRepository.getSnapshot()
+            val uriString = settings.autoBackupUri
+            if (uriString.isNullOrBlank()) {
+                showDialog("No Backup File", "Choose an auto-backup file first.")
+                return@launch
+            }
+            if (!safBackupManager.hasPersistedWritePermission(uriString)) {
+                showDialog("Permission Expired", "Re-select your auto-backup file to restore write access.")
+                return@launch
+            }
+            setBusy(true, "Backing up now…")
+            val name = settings.autoBackupDisplayName ?: SafBackupManager.DEFAULT_AUTO_BACKUP_FILENAME
+            safBackupManager.exportToUri(Uri.parse(uriString)).fold(
+                onSuccess = { result ->
+                    settingsRepository.recordAutoBackupSuccess(System.currentTimeMillis())
+                    showDialog("Backup Complete", "Saved ${result.totalItems} items to $name.")
+                },
+                onFailure = { err ->
+                    val msg = err.message ?: "Unknown error"
+                    settingsRepository.recordAutoBackupError(msg)
+                    showDialog("Backup Failed", msg)
+                },
+            )
+            setBusy(false, null)
+        }
+    }
+
+    fun refreshMissingWatchMetadata() {
+        viewModelScope.launch {
+            val settings = settingsRepository.getSnapshot()
+            if (settings.tmdbApiKey.isBlank()) {
+                showDialog("TMDB Key Required", "Save your TMDB API key first.")
+                return@launch
+            }
+            setBusy(true, "Refreshing missing movie & TV metadata…")
+            repository.refreshMissingWatchMetadata(
+                mediaType = null,
+                tmdbApiKey = settings.tmdbApiKey,
+                omdbApiKey = settings.omdbApiKey,
+                onProgress = { cur, total ->
+                    busyLabel.value = "Refreshing metadata ($cur/$total)…"
+                },
+            ).fold(
+                onSuccess = { summary ->
+                    val msg = if (summary.checked == 0) {
+                        "All movies & TV shows already have metadata."
+                    } else {
+                        "Updated ${summary.updated} of ${summary.checked} titles" +
+                            if (summary.failed > 0) " (${summary.failed} failed)." else "."
+                    }
+                    showDialog("Metadata Refresh Complete", msg)
+                },
+                onFailure = { err ->
+                    showDialog("Metadata Refresh Failed", err.message ?: "Unknown error")
+                },
+            )
+            setBusy(false, null)
+        }
+    }
+
+    fun checkLibbyForUpNext() {
+        viewModelScope.launch {
+            setBusy(true, "Checking Libby for Reading & Up Next…")
+            val settings = settingsRepository.getSnapshot()
+            val summary = repository.checkLibbyForActiveBooks(
+                pinesKey = settings.libbyPinesKey,
+                fultonKey = settings.libbyFultonKey,
+                force = false,
+                onProgress = { cur, total ->
+                    busyLabel.value = "Checking Libby ($cur/$total)…"
+                },
+            )
+            val msg = if (summary.checked == 0) {
+                "No Reading or Up Next books to check."
+            } else {
+                "Checked ${summary.checked} book(s): ${summary.highlighted} available now" +
+                    if (summary.failed > 0) " (${summary.failed} failed)." else "."
+            }
+            showDialog("Libby Check Complete", msg)
+            setBusy(false, null)
         }
     }
 

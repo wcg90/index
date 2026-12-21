@@ -45,6 +45,13 @@ data class LetterboxdRssSyncSummary(
     val unchangedCount: Int,
 )
 
+data class BatchRefreshSummary(
+    val checked: Int,
+    val updated: Int,
+    val highlighted: Int = 0,
+    val failed: Int = 0,
+)
+
 class IndexRepository(
     private val database: IndexDatabase,
     private val tmdbClient: TmdbClient = TmdbClient(),
@@ -153,6 +160,50 @@ class IndexRepository(
         }
 
         "Hardcover synced: $pulled imported, $updatedLocal linked, $pushed pushed."
+    }
+
+    suspend fun checkLibbyForActiveBooks(
+        pinesKey: String,
+        fultonKey: String,
+        force: Boolean = false,
+        onProgress: (current: Int, total: Int) -> Unit = { _, _ -> },
+    ): BatchRefreshSummary {
+        val targets = bookDao.getAllSnapshot()
+            .filter { it.shelf == BookShelf.UP_NEXT || it.shelf == BookShelf.READING }
+        var updated = 0
+        var availableNow = 0
+        var failed = 0
+
+        targets.forEachIndexed { idx, book ->
+            onProgress(idx + 1, targets.size)
+            val result = checkBookLibbyAvailability(
+                book = book,
+                pinesKey = pinesKey,
+                fultonKey = fultonKey,
+                force = force,
+            )
+            result.fold(
+                onSuccess = { checked ->
+                    if (checked.libbyCheckedAtEpochMs != book.libbyCheckedAtEpochMs) updated++
+                    val pines = decodeLibraryAvailability(checked.libbyPinesAvailabilityJson)
+                    val fulton = decodeLibraryAvailability(checked.libbyFultonAvailabilityJson)
+                    val isAvail = pines?.ebook?.isAvailable == true ||
+                        pines?.audiobook?.isAvailable == true ||
+                        fulton?.ebook?.isAvailable == true ||
+                        fulton?.audiobook?.isAvailable == true
+                    if (isAvail) availableNow++
+                },
+                onFailure = { failed++ },
+            )
+            if (idx < targets.lastIndex) delay(200L)
+        }
+
+        return BatchRefreshSummary(
+            checked = targets.size,
+            updated = updated,
+            highlighted = availableNow,
+            failed = failed,
+        )
     }
 
     suspend fun checkBookLibbyAvailability(
@@ -358,9 +409,39 @@ class IndexRepository(
         personalRating: Double? = null,
         notes: String? = null,
         watchedAtEpochMs: Long? = null,
-    ): Result<WatchItemEntity> = runCatching {
-        val existing = watchItemDao.findByTmdbId(result.tmdbId, result.mediaType)
-        if (existing != null) return@runCatching existing
+    ): Result<WatchItemEntity> = addWatchItemFromTmdbWithStatus(
+        result = result,
+        tmdbApiKey = tmdbApiKey,
+        omdbApiKey = omdbApiKey,
+        shelf = shelf,
+        onGoogleTv = onGoogleTv,
+        personalRating = personalRating,
+        notes = notes,
+        watchedAtEpochMs = watchedAtEpochMs,
+    ).map { it.first }
+
+    /**
+     * Inserts a TMDB-resolved item if not already present (by `tmdbId` or normalized title+year).
+     * Returns `(entity, isNewlyInserted)`.
+     */
+    suspend fun addWatchItemFromTmdbWithStatus(
+        result: WatchSearchResult,
+        tmdbApiKey: String,
+        omdbApiKey: String,
+        shelf: WatchShelf = WatchShelf.WATCHLIST,
+        onGoogleTv: Boolean = false,
+        personalRating: Double? = null,
+        notes: String? = null,
+        watchedAtEpochMs: Long? = null,
+    ): Result<Pair<WatchItemEntity, Boolean>> = runCatching {
+        val existingById = watchItemDao.findByTmdbId(result.tmdbId, result.mediaType)
+        if (existingById != null) return@runCatching existingById to false
+
+        val existingByTitle = watchItemDao.getSnapshotByType(result.mediaType).firstOrNull {
+            watchKey(it.mediaType, it.title, it.releaseYear) ==
+                watchKey(result.mediaType, result.title, result.releaseYear)
+        }
+        if (existingByTitle != null) return@runCatching existingByTitle to false
 
         val enriched = buildEnrichedWatchItem(
             tmdbId = result.tmdbId,
@@ -377,7 +458,68 @@ class IndexRepository(
             watchedAtEpochMs = watchedAtEpochMs,
         )
         val id = watchItemDao.insert(enriched)
-        enriched.copy(id = id)
+        enriched.copy(id = id) to true
+    }
+
+    suspend fun refreshMissingWatchMetadata(
+        mediaType: MediaType?,
+        tmdbApiKey: String,
+        omdbApiKey: String,
+        onProgress: (current: Int, total: Int) -> Unit = { _, _ -> },
+    ): Result<BatchRefreshSummary> = runCatching {
+        require(tmdbApiKey.isNotBlank()) { "Add your TMDB API key in Settings first." }
+        val all = if (mediaType != null) {
+            watchItemDao.getSnapshotByType(mediaType)
+        } else {
+            watchItemDao.getAllSnapshot()
+        }
+        val candidates = all.filter { item ->
+            item.tmdbId == null ||
+                item.posterUrl.isNullOrBlank() ||
+                item.streamingProvidersJson.isNullOrBlank() ||
+                (omdbApiKey.isNotBlank() && OmdbClient.shouldRefreshOmdb(item))
+        }
+
+        var updated = 0
+        var failed = 0
+        candidates.forEachIndexed { idx, item ->
+            onProgress(idx + 1, candidates.size)
+            val targetItem = if (item.tmdbId == null) {
+                val results = searchWatchMedia(tmdbApiKey, item.mediaType, item.title, item.releaseYear)
+                    .getOrNull().orEmpty()
+                val match = results.firstOrNull {
+                    item.releaseYear == null || it.releaseYear == item.releaseYear
+                } ?: results.firstOrNull()
+                if (match != null) {
+                    val linked = item.copy(tmdbId = match.tmdbId, posterUrl = item.posterUrl ?: match.posterUrl)
+                    watchItemDao.update(linked)
+                    linked
+                } else {
+                    null
+                }
+            } else {
+                item
+            }
+
+            if (targetItem != null) {
+                refreshWatchMetadata(
+                    item = targetItem,
+                    tmdbApiKey = tmdbApiKey,
+                    omdbApiKey = omdbApiKey,
+                    forceOmdb = false,
+                ).fold(
+                    onSuccess = { updated++ },
+                    onFailure = { failed++ },
+                )
+            }
+            if (idx < candidates.lastIndex) delay(150L)
+        }
+
+        BatchRefreshSummary(
+            checked = candidates.size,
+            updated = updated,
+            failed = failed,
+        )
     }
 
     suspend fun refreshWatchMetadata(

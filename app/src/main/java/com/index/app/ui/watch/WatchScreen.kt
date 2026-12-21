@@ -17,12 +17,18 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -59,6 +65,7 @@ fun WatchScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var selectedItem by remember { mutableStateOf<WatchItemEntity?>(null) }
+    var sortMenuExpanded by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(state.statusMessage) {
@@ -116,14 +123,52 @@ fun WatchScreen(
                 }
             }
 
-            // Streaming provider & quick filters
+            // Sort, Refresh Missing, Streaming provider & quick filters
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
+                Box {
+                    AssistChip(
+                        onClick = { sortMenuExpanded = true },
+                        leadingIcon = {
+                            Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        label = { Text("Sort: ${state.selectedSort.displayName}") },
+                    )
+                    DropdownMenu(
+                        expanded = sortMenuExpanded,
+                        onDismissRequest = { sortMenuExpanded = false },
+                    ) {
+                        WatchSort.entries.forEach { option ->
+                            DropdownMenuItem(
+                                text = { Text(option.displayName) },
+                                onClick = {
+                                    viewModel.selectSort(option)
+                                    sortMenuExpanded = false
+                                },
+                            )
+                        }
+                    }
+                }
+                if (settings.tmdbApiKey.isNotBlank() && state.allItems.isNotEmpty()) {
+                    AssistChip(
+                        onClick = viewModel::refreshMissingMetadata,
+                        enabled = !state.isRefreshingMetadata,
+                        leadingIcon = {
+                            if (state.isRefreshingMetadata) {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
+                        },
+                        label = { Text("Refresh Missing") },
+                    )
+                }
                 FilterChip(
                     selected = state.specialFilter == WatchSpecialFilter.MY_SERVICES,
                     onClick = {

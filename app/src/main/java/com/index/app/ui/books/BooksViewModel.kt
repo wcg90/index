@@ -16,18 +16,30 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.util.Locale
+
+enum class BookSort(val displayName: String) {
+    RECENTLY_ADDED("Added"),
+    TITLE("Title A–Z"),
+    MY_RATING("My Rating"),
+    COMMUNITY_RATING("Community"),
+    SERIES("Series"),
+}
 
 data class BooksUiState(
     val allBooks: List<BookEntity> = emptyList(),
     val filteredBooks: List<BookEntity> = emptyList(),
     val selectedShelf: BookShelf? = null,
     val selectedFormat: BookFormat? = null,
+    val selectedSort: BookSort = BookSort.RECENTLY_ADDED,
     val searchQuery: String = "",
     val groupBySeries: Boolean = false,
     val remoteResults: List<BookSearchResult> = emptyList(),
     val isSearchingRemote: Boolean = false,
     val remoteError: String? = null,
     val checkingLibbyBookId: Long? = null,
+    val isBatchCheckingLibby: Boolean = false,
+    val statusMessage: String? = null,
     val pinesKey: String = "gadd",
     val fultonKey: String = "afpls",
 )
@@ -39,19 +51,34 @@ class BooksViewModel(
 
     private val selectedShelf = MutableStateFlow<BookShelf?>(null)
     private val selectedFormat = MutableStateFlow<BookFormat?>(null)
+    private val selectedSort = MutableStateFlow(BookSort.RECENTLY_ADDED)
     private val searchQuery = MutableStateFlow("")
     private val groupBySeries = MutableStateFlow(false)
     private val remoteResults = MutableStateFlow<List<BookSearchResult>>(emptyList())
     private val isSearchingRemote = MutableStateFlow(false)
     private val remoteError = MutableStateFlow<String?>(null)
     private val checkingLibbyBookId = MutableStateFlow<Long?>(null)
+    private val isBatchCheckingLibby = MutableStateFlow(false)
+    private val statusMessage = MutableStateFlow<String?>(null)
 
-    private val filterFlow = combine(selectedShelf, selectedFormat, searchQuery, groupBySeries) { shelf, fmt, query, group ->
-        FilterParams(shelf, fmt, query, group)
+    private val filterFlow = combine(
+        selectedShelf,
+        selectedFormat,
+        selectedSort,
+        searchQuery,
+        groupBySeries,
+    ) { shelf, fmt, sort, query, group ->
+        FilterParams(shelf, fmt, sort, query, group)
     }
 
-    private val remoteFlow = combine(remoteResults, isSearchingRemote, remoteError, checkingLibbyBookId) { results, searching, err, libbyId ->
-        RemoteParams(results, searching, err, libbyId)
+    private val remoteFlow = combine(
+        remoteResults,
+        isSearchingRemote,
+        remoteError,
+        checkingLibbyBookId,
+        combine(isBatchCheckingLibby, statusMessage) { batch, msg -> batch to msg },
+    ) { results, searching, err, libbyId, batchPair ->
+        RemoteParams(results, searching, err, libbyId, batchPair.first, batchPair.second)
     }
 
     val uiState: StateFlow<BooksUiState> = combine(
@@ -60,27 +87,48 @@ class BooksViewModel(
         filterFlow,
         remoteFlow,
     ) { books, settings, filter, remote ->
-        val q = filter.query.trim().lowercase()
+        val q = filter.query.trim().lowercase(Locale.ROOT)
         val filtered = books.filter { book ->
             val shelfMatch = filter.shelf == null || book.shelf == filter.shelf
             val formatMatch = filter.format == null || book.preferredFormat == filter.format
             val queryMatch = q.isEmpty() ||
-                book.title.lowercase().contains(q) ||
-                book.author.lowercase().contains(q) ||
-                (book.seriesName?.lowercase()?.contains(q) == true)
+                book.title.lowercase(Locale.ROOT).contains(q) ||
+                book.author.lowercase(Locale.ROOT).contains(q) ||
+                (book.seriesName?.lowercase(Locale.ROOT)?.contains(q) == true)
             shelfMatch && formatMatch && queryMatch
+        }
+        val sorted = when (filter.sort) {
+            BookSort.RECENTLY_ADDED -> filtered.sortedByDescending { it.addedAtEpochMs }
+            BookSort.TITLE -> filtered.sortedBy { it.title.lowercase(Locale.ROOT) }
+            BookSort.MY_RATING -> filtered.sortedWith(
+                compareByDescending<BookEntity> { it.personalRating ?: -1.0 }
+                    .thenBy { it.title.lowercase(Locale.ROOT) },
+            )
+            BookSort.COMMUNITY_RATING -> filtered.sortedWith(
+                compareByDescending<BookEntity> { it.communityRating ?: -1.0 }
+                    .thenBy { it.title.lowercase(Locale.ROOT) },
+            )
+            BookSort.SERIES -> filtered.sortedWith(
+                compareBy<BookEntity> { it.seriesName.isNullOrBlank() }
+                    .thenBy { it.seriesName?.lowercase(Locale.ROOT).orEmpty() }
+                    .thenBy { it.seriesPosition ?: Double.MAX_VALUE }
+                    .thenBy { it.title.lowercase(Locale.ROOT) },
+            )
         }
         BooksUiState(
             allBooks = books,
-            filteredBooks = filtered,
+            filteredBooks = sorted,
             selectedShelf = filter.shelf,
             selectedFormat = filter.format,
+            selectedSort = filter.sort,
             searchQuery = filter.query,
             groupBySeries = filter.groupBySeries,
             remoteResults = remote.results,
             isSearchingRemote = remote.searching,
             remoteError = remote.err,
             checkingLibbyBookId = remote.checkingLibbyBookId,
+            isBatchCheckingLibby = remote.isBatchCheckingLibby,
+            statusMessage = remote.statusMessage,
             pinesKey = settings.libbyPinesKey,
             fultonKey = settings.libbyFultonKey,
         )
@@ -94,12 +142,20 @@ class BooksViewModel(
         selectedFormat.value = format
     }
 
+    fun selectSort(sort: BookSort) {
+        selectedSort.value = sort
+    }
+
     fun updateSearchQuery(query: String) {
         searchQuery.value = query
     }
 
     fun toggleGroupBySeries() {
         groupBySeries.value = !groupBySeries.value
+    }
+
+    fun clearStatusMessage() {
+        statusMessage.value = null
     }
 
     fun searchRemote(query: String) {
@@ -160,6 +216,26 @@ class BooksViewModel(
         }
     }
 
+    fun checkLibbyForUpNext() {
+        viewModelScope.launch {
+            if (isBatchCheckingLibby.value) return@launch
+            isBatchCheckingLibby.value = true
+            statusMessage.value = "Checking Libby for Reading / Up Next…"
+            val settings = settingsRepository.getSnapshot()
+            val summary = repository.checkLibbyForActiveBooks(
+                pinesKey = settings.libbyPinesKey,
+                fultonKey = settings.libbyFultonKey,
+                force = false,
+            )
+            statusMessage.value = if (summary.checked == 0) {
+                "No Reading or Up Next books to check."
+            } else {
+                "Checked ${summary.checked} book(s): ${summary.highlighted} available now."
+            }
+            isBatchCheckingLibby.value = false
+        }
+    }
+
     fun saveBook(book: BookEntity) {
         viewModelScope.launch {
             val finishedAt = if (book.shelf == BookShelf.FINISHED) {
@@ -178,6 +254,7 @@ class BooksViewModel(
     private data class FilterParams(
         val shelf: BookShelf?,
         val format: BookFormat?,
+        val sort: BookSort,
         val query: String,
         val groupBySeries: Boolean,
     )
@@ -187,6 +264,8 @@ class BooksViewModel(
         val searching: Boolean,
         val err: String?,
         val checkingLibbyBookId: Long?,
+        val isBatchCheckingLibby: Boolean,
+        val statusMessage: String?,
     )
 
     companion object {
