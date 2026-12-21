@@ -124,7 +124,17 @@ fun GoogleTvBulkImportSheet(
 
             if (resolvedEntries.isEmpty()) {
                 OutlinedButton(
-                    onClick = { filePicker.launch(arrayOf("application/json", "text/csv", "text/*", "*/*")) },
+                    onClick = {
+                        filePicker.launch(
+                            arrayOf(
+                                "application/json",
+                                "text/csv",
+                                SafFileReader.XLSX_MIME,
+                                "text/*",
+                                "*/*",
+                            ),
+                        )
+                    },
                 ) {
                     Icon(Icons.Filled.UploadFile, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
