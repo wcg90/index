@@ -5,10 +5,6 @@ import com.index.app.domain.model.OmdbRatings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -38,22 +34,22 @@ class OmdbClient(
                 response.body?.string() ?: error("Empty OMDb response")
             }
 
-            val obj = json.parseToJsonElement(body).jsonObject
-            if (obj["Response"]?.jsonPrimitive?.contentOrNull == "False") {
+            val obj = json.parseToJsonElement(body).objOrNull() ?: return@runCatching OmdbRatings()
+            if (obj["Response"].strOrNull() == "False") {
                 return@runCatching OmdbRatings()
             }
 
-            val imdbScore = obj["imdbRating"]?.jsonPrimitive?.contentOrNull
+            val imdbScore = obj["imdbRating"].strOrNull()
                 ?.takeIf { it != "N/A" }
                 ?.toDoubleOrNull()
-            val metacriticScore = obj["Metascore"]?.jsonPrimitive?.contentOrNull
+            val metacriticScore = obj["Metascore"].strOrNull()
                 ?.takeIf { it != "N/A" }
                 ?.toIntOrNull()
-            val rtScore = obj["Ratings"]?.jsonArray
+            val rtScore = obj["Ratings"].arrOrNull()
                 ?.firstOrNull {
-                    it.jsonObject["Source"]?.jsonPrimitive?.contentOrNull == "Rotten Tomatoes"
+                    it.objOrNull()?.get("Source").strOrNull() == "Rotten Tomatoes"
                 }
-                ?.jsonObject?.get("Value")?.jsonPrimitive?.contentOrNull
+                .objOrNull()?.get("Value").strOrNull()
                 ?.removeSuffix("%")
                 ?.toIntOrNull()
 

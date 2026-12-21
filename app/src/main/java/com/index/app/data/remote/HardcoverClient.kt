@@ -10,12 +10,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.doubleOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -72,57 +66,7 @@ class HardcoverClient(
                 """.trimIndent()
                 val variables = buildJsonObject { put("query", trimmed) }
                 val root = executeGraphQl(token, gql, variables)
-                val resultsObj = root["data"]?.jsonObject
-                    ?.get("search")?.jsonObject
-                    ?.get("results")
-
-                val hits: JsonArray = when (resultsObj) {
-                    is JsonObject -> resultsObj["hits"]?.jsonArray ?: JsonArray(emptyList())
-                    is JsonPrimitive -> runCatching {
-                        json.parseToJsonElement(resultsObj.content).jsonObject["hits"]?.jsonArray
-                    }.getOrNull() ?: JsonArray(emptyList())
-                    else -> JsonArray(emptyList())
-                }
-
-                hits.mapNotNull { elem ->
-                    val doc = elem.jsonObject["document"]?.jsonObject ?: return@mapNotNull null
-                    val title = doc["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                        ?: return@mapNotNull null
-                    val author = doc["author_names"]?.jsonArray?.firstOrNull()?.jsonPrimitive?.contentOrNull
-                        ?: doc["cached_contributors"]?.jsonArray?.firstOrNull()?.jsonObject
-                            ?.get("author")?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull
-                        ?: ""
-                    val id = doc["id"]?.jsonPrimitive?.contentOrNull
-                    val slug = doc["slug"]?.jsonPrimitive?.contentOrNull
-                    val isbn13 = doc["isbns"]?.jsonArray
-                        ?.mapNotNull { it.jsonPrimitive.contentOrNull }
-                        ?.firstOrNull { it.length == 13 }
-                    val coverUrl = doc["image"]?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
-                        ?: doc["cover_url"]?.jsonPrimitive?.contentOrNull
-                    val pages = doc["pages"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
-                    val releaseDate = doc["release_date"]?.jsonPrimitive?.contentOrNull
-                        ?: doc["release_year"]?.jsonPrimitive?.intOrNull?.toString()
-                    val rating = doc["rating"]?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
-                    val featuredSeries = doc["featured_series"]?.jsonObject
-                    val seriesName = featuredSeries?.get("series")?.jsonObject
-                        ?.get("name")?.jsonPrimitive?.contentOrNull
-                    val seriesPosition = featuredSeries?.get("position")?.jsonPrimitive?.doubleOrNull
-
-                    BookSearchResult(
-                        title = title,
-                        author = author,
-                        isbn13 = isbn13,
-                        coverUrl = coverUrl,
-                        pageCount = pages,
-                        releaseDate = releaseDate,
-                        seriesName = seriesName,
-                        seriesPosition = seriesPosition,
-                        communityRating = rating,
-                        communityRatingSource = if (rating != null) "Hardcover" else null,
-                        hardcoverId = id,
-                        hardcoverSlug = slug,
-                    )
-                }
+                parseSearchResponse(root, json)
             }
         }
 
@@ -154,32 +98,7 @@ class HardcoverClient(
                     }
                 """.trimIndent()
                 val root = executeGraphQl(token, gql, JsonObject(emptyMap()))
-                val me = root["data"]?.jsonObject?.get("me")?.jsonArray?.firstOrNull()?.jsonObject
-                    ?: return@runCatching emptyList()
-                val userBooks = me["user_books"]?.jsonArray ?: return@runCatching emptyList()
-                userBooks.mapNotNull { elem ->
-                    val obj = elem.jsonObject
-                    val ubId = obj["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-                    val bookId = obj["book_id"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
-                    val statusId = obj["status_id"]?.jsonPrimitive?.intOrNull ?: 1
-                    val bookObj = obj["book"]?.jsonObject ?: return@mapNotNull null
-                    val title = bookObj["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                        ?: return@mapNotNull null
-                    val author = bookObj["contributions"]?.jsonArray?.firstOrNull()?.jsonObject
-                        ?.get("author")?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty()
-                    HardcoverUserBook(
-                        userBookId = ubId,
-                        bookId = bookId,
-                        slug = bookObj["slug"]?.jsonPrimitive?.contentOrNull,
-                        title = title,
-                        author = author,
-                        statusId = statusId,
-                        rating = obj["rating"]?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 },
-                        coverUrl = bookObj["image"]?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull,
-                        pages = bookObj["pages"]?.jsonPrimitive?.intOrNull,
-                        releaseYear = bookObj["release_year"]?.jsonPrimitive?.intOrNull?.toString(),
-                    )
-                }
+                parseUserBooksResponse(root)
             }
         }
 
@@ -206,9 +125,9 @@ class HardcoverClient(
                 if (rating != null && rating > 0.0) put("rating", rating)
             }
             val root = executeGraphQl(token, gql, variables)
-            root["data"]?.jsonObject
-                ?.get("insert_user_book")?.jsonObject
-                ?.get("id")?.jsonPrimitive?.contentOrNull
+            root["data"].objOrNull()
+                ?.get("insert_user_book").objOrNull()
+                ?.get("id").strOrNull()
         }
     }
 
@@ -232,13 +151,13 @@ class HardcoverClient(
                 """.trimIndent()
                 val variables = buildJsonObject { put("name", authorName.trim()) }
                 val root = executeGraphQl(token, gql, variables)
-                val first = root["data"]?.jsonObject?.get("books")?.jsonArray?.firstOrNull()?.jsonObject
+                val first = root["data"].objOrNull()?.get("books").arrOrNull()?.firstOrNull().objOrNull()
                     ?: return@runCatching null
-                val title = first["title"]?.jsonPrimitive?.contentOrNull ?: return@runCatching null
+                val title = first["title"].strOrNull() ?: return@runCatching null
                 HardcoverReleaseInfo(
                     title = title,
-                    releaseDate = first["release_date"]?.jsonPrimitive?.contentOrNull,
-                    slug = first["slug"]?.jsonPrimitive?.contentOrNull,
+                    releaseDate = first["release_date"].strOrNull(),
+                    slug = first["slug"].strOrNull(),
                 )
             }
         }
@@ -261,10 +180,11 @@ class HardcoverClient(
             if (!response.isSuccessful) {
                 error("Hardcover HTTP ${response.code}: ${response.message}")
             }
-            val parsed = json.parseToJsonElement(body).jsonObject
-            val errors = parsed["errors"]?.jsonArray
+            val parsed = json.parseToJsonElement(body).objOrNull()
+                ?: error("Hardcover returned unexpected response format.")
+            val errors = parsed["errors"].arrOrNull()
             if (errors != null && errors.isNotEmpty()) {
-                val firstMsg = errors.first().jsonObject["message"]?.jsonPrimitive?.contentOrNull
+                val firstMsg = errors.first().objOrNull()?.get("message").strOrNull()
                     ?: "GraphQL error"
                 error("Hardcover error: $firstMsg")
             }
@@ -280,6 +200,101 @@ class HardcoverClient(
             BookShelf.READING -> 2
             BookShelf.FINISHED -> 3
             BookShelf.DNF -> 5
+        }
+
+        fun parseSearchResponse(body: String, json: Json = HttpClientFactory.json): List<BookSearchResult> {
+            val root = json.parseToJsonElement(body).objOrNull() ?: return emptyList()
+            return parseSearchResponse(root, json)
+        }
+
+        fun parseSearchResponse(root: JsonObject, json: Json = HttpClientFactory.json): List<BookSearchResult> {
+            val resultsElem = root["data"].objOrNull()
+                ?.get("search").objOrNull()
+                ?.get("results")
+
+            val hits: JsonArray = when (resultsElem) {
+                is JsonObject -> resultsElem["hits"].arrOrNull() ?: JsonArray(emptyList())
+                is JsonPrimitive -> runCatching {
+                    json.parseToJsonElement(resultsElem.content).objOrNull()?.get("hits").arrOrNull()
+                }.getOrNull() ?: JsonArray(emptyList())
+                else -> JsonArray(emptyList())
+            }
+
+            return hits.mapNotNull { elem ->
+                val doc = elem.objOrNull()?.get("document").objOrNull() ?: return@mapNotNull null
+                val title = doc["title"].strOrNull()?.takeIf { it.isNotBlank() }
+                    ?: return@mapNotNull null
+                val author = doc["author_names"].arrOrNull()?.firstOrNull().strOrNull()
+                    ?: doc["cached_contributors"].arrOrNull()?.firstOrNull().objOrNull()
+                        ?.get("author").objOrNull()?.get("name").strOrNull()
+                    ?: ""
+                val id = doc["id"].strOrNull()
+                val slug = doc["slug"].strOrNull()
+                val isbn13 = doc["isbns"].arrOrNull()
+                    ?.mapNotNull { it.strOrNull() }
+                    ?.firstOrNull { it.length == 13 }
+                val coverUrl = doc["image"].objOrNull()?.get("url").strOrNull()
+                    ?: doc["cover_url"].strOrNull()
+                val pages = doc["pages"].intOrNullSafe()?.takeIf { it > 0 }
+                val releaseDate = doc["release_date"].strOrNull()
+                    ?: doc["release_year"].intOrNullSafe()?.toString()
+                val rating = doc["rating"].doubleOrNullSafe()?.takeIf { it > 0.0 }
+                val featuredSeries = doc["featured_series"].objOrNull()
+                val seriesName = featuredSeries?.get("series").objOrNull()
+                    ?.get("name").strOrNull()
+                val seriesPosition = featuredSeries?.get("position").doubleOrNullSafe()
+
+                BookSearchResult(
+                    title = title,
+                    author = author,
+                    isbn13 = isbn13,
+                    coverUrl = coverUrl,
+                    pageCount = pages,
+                    releaseDate = releaseDate,
+                    seriesName = seriesName,
+                    seriesPosition = seriesPosition,
+                    communityRating = rating,
+                    communityRatingSource = if (rating != null) "Hardcover" else null,
+                    hardcoverId = id,
+                    hardcoverSlug = slug,
+                )
+            }
+        }
+
+        fun parseUserBooksResponse(body: String, json: Json = HttpClientFactory.json): List<HardcoverUserBook> {
+            val root = json.parseToJsonElement(body).objOrNull() ?: return emptyList()
+            return parseUserBooksResponse(root)
+        }
+
+        fun parseUserBooksResponse(root: JsonObject): List<HardcoverUserBook> {
+            val meElem = root["data"].objOrNull()?.get("me")
+            val me = meElem.arrOrNull()?.firstOrNull().objOrNull()
+                ?: meElem.objOrNull()
+                ?: return emptyList()
+            val userBooks = me["user_books"].arrOrNull() ?: return emptyList()
+            return userBooks.mapNotNull { elem ->
+                val obj = elem.objOrNull() ?: return@mapNotNull null
+                val ubId = obj["id"].strOrNull() ?: return@mapNotNull null
+                val bookId = obj["book_id"].intOrNullSafe() ?: return@mapNotNull null
+                val statusId = obj["status_id"].intOrNullSafe() ?: 1
+                val bookObj = obj["book"].objOrNull() ?: return@mapNotNull null
+                val title = bookObj["title"].strOrNull()?.takeIf { it.isNotBlank() }
+                    ?: return@mapNotNull null
+                val author = bookObj["contributions"].arrOrNull()?.firstOrNull().objOrNull()
+                    ?.get("author").objOrNull()?.get("name").strOrNull().orEmpty()
+                HardcoverUserBook(
+                    userBookId = ubId,
+                    bookId = bookId,
+                    slug = bookObj["slug"].strOrNull(),
+                    title = title,
+                    author = author,
+                    statusId = statusId,
+                    rating = obj["rating"].doubleOrNullSafe()?.takeIf { it > 0.0 },
+                    coverUrl = bookObj["image"].objOrNull()?.get("url").strOrNull(),
+                    pages = bookObj["pages"].intOrNullSafe(),
+                    releaseYear = bookObj["release_year"].intOrNullSafe()?.toString(),
+                )
+            }
         }
     }
 }

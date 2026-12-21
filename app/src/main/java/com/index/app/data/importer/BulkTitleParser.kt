@@ -1,23 +1,28 @@
 package com.index.app.data.importer
 
 import com.index.app.domain.model.MediaType
+import com.index.app.domain.model.WatchShelf
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import java.util.Locale
 
 data class ParsedBulkTitle(
     val title: String,
     val year: Int? = null,
     val mediaTypeHint: MediaType? = null,
+    val tmdbId: Int? = null,
+    val shelf: WatchShelf = WatchShelf.WATCHLIST,
+    val onGoogleTv: Boolean = true,
 )
 
 /**
- * Parses Google TV Watchlist bulk sources:
+ * Parses bulk Movie/TV import sources:
  * - Google Takeout "Search Contributions" JSON
- * - Google Play Movies & TV CSV
+ * - Google Play Movies & TV CSV / Sofa Export CSV / custom CSV (`title,year,media_type,source,tmdb_id,status`)
  * - Plain pasted newline-separated title list (e.g., copied from google.com/collections)
  */
 object BulkTitleParser {
@@ -51,27 +56,44 @@ object BulkTitleParser {
 
     fun parseGooglePlayCsv(csvContent: String): List<ParsedBulkTitle> {
         val records = CsvParser.parse(csvContent)
-        val parsed = records.mapNotNull { row ->
-            val rawTitle = row["Title"]
-                ?: row["Name"]
-                ?: row["Item Title"]
-                ?: row["Movie"]
+        val parsed = records.mapNotNull { rawRow ->
+            val row = rawRow.entries.associate { (k, v) -> k.trim().lowercase(Locale.ROOT) to v.trim() }
+
+            val rawTitle = row.firstNonBlank("title", "name", "item title", "item_title", "movie")
                 ?: return@mapNotNull null
-            val yearHint = row["Year"]?.toIntOrNull()
-                ?: row["Release Year"]?.toIntOrNull()
+
+            val yearHint = row.firstNonBlank("year", "release year", "release_year")
+                ?.toIntOrNull()
+                ?.takeIf { it in 1888..2035 }
+
+            val rawType = row.firstNonBlank("media_type", "media type", "type", "content type", "content_type")
             val typeHint = when {
-                (row["Type"] ?: row["Content Type"] ?: row["Media Type"])
-                    ?.contains("tv", ignoreCase = true) == true -> MediaType.TV
-                (row["Type"] ?: row["Content Type"] ?: row["Media Type"])
-                    ?.contains("show", ignoreCase = true) == true -> MediaType.TV
-                (row["Type"] ?: row["Content Type"] ?: row["Media Type"])
-                    ?.contains("movie", ignoreCase = true) == true -> MediaType.MOVIE
+                rawType == null -> null
+                rawType.equals("tv", ignoreCase = true) ||
+                    rawType.contains("tv", ignoreCase = true) ||
+                    rawType.contains("series", ignoreCase = true) ||
+                    rawType.contains("show", ignoreCase = true) -> MediaType.TV
+                rawType.contains("movie", ignoreCase = true) ||
+                    rawType.contains("film", ignoreCase = true) -> MediaType.MOVIE
                 else -> null
             }
+
+            val tmdbId = row.firstNonBlank("tmdb_id", "tmdb id", "tmdbid")
+                ?.toIntOrNull()
+                ?.takeIf { it > 0 }
+
+            val shelf = mapShelf(row.firstNonBlank("status", "shelf", "list"))
+
+            val source = row.firstNonBlank("source")
+            val onGoogleTv = source.isNullOrBlank() || source.contains("google", ignoreCase = true)
+
             val single = parseSingleLine(rawTitle) ?: return@mapNotNull null
             single.copy(
                 year = single.year ?: yearHint,
                 mediaTypeHint = single.mediaTypeHint ?: typeHint,
+                tmdbId = tmdbId,
+                shelf = shelf,
+                onGoogleTv = onGoogleTv,
             )
         }
         return deduplicate(parsed)
@@ -137,7 +159,7 @@ object BulkTitleParser {
         var mediaHint: MediaType? = null
         val hintMatch = mediaHintRegex.find(line)
         if (hintMatch != null) {
-            val token = hintMatch.groupValues[1].lowercase()
+            val token = hintMatch.groupValues[1].lowercase(Locale.ROOT)
             mediaHint = if (token.startsWith("tv") || token == "series" || token == "show") {
                 MediaType.TV
             } else {
@@ -173,16 +195,25 @@ object BulkTitleParser {
         )
     }
 
+    private fun mapShelf(rawStatus: String?): WatchShelf = when (rawStatus?.trim()?.lowercase(Locale.ROOT)) {
+        "finished", "watched", "logbook", "completed" -> WatchShelf.WATCHED
+        "watching", "in_progress", "currently_watching" -> WatchShelf.WATCHING
+        "up_next", "up next" -> WatchShelf.UP_NEXT
+        else -> WatchShelf.WATCHLIST
+    }
+
     private fun looksLikeGooglePlayCsv(content: String): Boolean {
-        val firstLine = content.lineSequence().firstOrNull()?.lowercase() ?: return false
+        val firstLine = content.lineSequence().firstOrNull()?.lowercase(Locale.ROOT) ?: return false
         return firstLine.contains(",") &&
             (firstLine.contains("title") || firstLine.contains("name")) &&
             (firstLine.contains("year") || firstLine.contains("type") ||
+                firstLine.contains("media_type") || firstLine.contains("tmdb_id") ||
+                firstLine.contains("status") || firstLine.contains("source") ||
                 firstLine.contains("date") || firstLine.contains("url") || firstLine.contains("rating"))
     }
 
     private fun isNoiseTitle(title: String): Boolean {
-        val lower = title.lowercase()
+        val lower = title.lowercase(Locale.ROOT)
         return lower == "watchlist" ||
             lower == "want to watch" ||
             lower == "saved" ||
@@ -191,15 +222,28 @@ object BulkTitleParser {
             lower.startsWith("https://")
     }
 
+    private fun Map<String, String>.firstNonBlank(vararg keys: String): String? =
+        keys.firstNotNullOfOrNull { key -> this[key]?.takeIf { it.isNotBlank() } }
+
     private fun deduplicate(items: List<ParsedBulkTitle>): List<ParsedBulkTitle> {
         val seen = LinkedHashMap<String, ParsedBulkTitle>()
         for (item in items) {
-            val key = "${item.title.lowercase().trim()}|${item.year ?: ""}"
+            val key = "${item.title.lowercase(Locale.ROOT).trim()}|${item.year ?: ""}"
             val existing = seen[key]
             if (existing == null) {
                 seen[key] = item
-            } else if (existing.mediaTypeHint == null && item.mediaTypeHint != null) {
-                seen[key] = existing.copy(mediaTypeHint = item.mediaTypeHint)
+            } else {
+                val mergedShelf = if (existing.shelf == WatchShelf.WATCHED || item.shelf == WatchShelf.WATCHED) {
+                    WatchShelf.WATCHED
+                } else {
+                    existing.shelf
+                }
+                seen[key] = existing.copy(
+                    mediaTypeHint = existing.mediaTypeHint ?: item.mediaTypeHint,
+                    tmdbId = existing.tmdbId ?: item.tmdbId,
+                    shelf = mergedShelf,
+                    onGoogleTv = existing.onGoogleTv || item.onGoogleTv,
+                )
             }
         }
         return seen.values.toList()

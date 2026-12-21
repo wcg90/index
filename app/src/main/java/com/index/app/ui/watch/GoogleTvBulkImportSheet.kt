@@ -101,9 +101,9 @@ fun GoogleTvBulkImportSheet(
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("Google TV Watchlist Importer", style = MaterialTheme.typography.titleLarge)
+            Text("Import Movies & TV (CSV / Google TV)", style = MaterialTheme.typography.titleLarge)
             Text(
-                text = "Paste titles (one per line) or pick a Google Takeout JSON / Google Play Movies & TV CSV file.",
+                text = "Paste titles (one per line) or pick a Google Takeout JSON, Google TV / Sofa CSV (title,year,media_type,source,tmdb_id,status), or custom CSV.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -157,7 +157,14 @@ fun GoogleTvBulkImportSheet(
                                     } else {
                                         "Preparing ${idx + 1}/${parsed.size}…"
                                     }
-                                    val match = if (hasKey) {
+                                    val match = if (entry.tmdbId != null) {
+                                        WatchSearchResult(
+                                            tmdbId = entry.tmdbId,
+                                            mediaType = entry.mediaTypeHint ?: MediaType.MOVIE,
+                                            title = entry.title,
+                                            releaseYear = entry.year,
+                                        )
+                                    } else if (hasKey) {
                                         val results = if (entry.mediaTypeHint != null) {
                                             repository.searchWatchMedia(
                                                 settings.tmdbApiKey,
@@ -228,7 +235,14 @@ fun GoogleTvBulkImportSheet(
                                 Text(
                                     text = buildString {
                                         append(type.displayName)
-                                        append(if (entry.match != null) " · TMDB matched" else " · manual entry")
+                                        append(" · ")
+                                        append(entry.source.shelf.displayName)
+                                        if (entry.source.tmdbId != null) {
+                                            append(" · TMDB #${entry.source.tmdbId}")
+                                        } else {
+                                            append(if (entry.match != null) " · TMDB matched" else " · manual entry")
+                                        }
+                                        if (entry.source.onGoogleTv) append(" · Google TV")
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -265,18 +279,21 @@ fun GoogleTvBulkImportSheet(
                                             result = match,
                                             tmdbApiKey = settings.tmdbApiKey,
                                             omdbApiKey = settings.omdbApiKey,
-                                            shelf = WatchShelf.WATCHLIST,
-                                            onGoogleTv = true,
+                                            shelf = entry.source.shelf,
+                                            onGoogleTv = entry.source.onGoogleTv,
                                         )
                                     } else {
-                                        repository.saveWatchItem(
-                                            WatchItemEntity(
-                                                mediaType = entry.source.mediaTypeHint ?: MediaType.MOVIE,
-                                                title = entry.source.title,
-                                                releaseYear = entry.source.year,
-                                                shelf = WatchShelf.WATCHLIST,
-                                                onGoogleTv = true,
+                                        repository.importWatchItems(
+                                            listOf(
+                                                WatchItemEntity(
+                                                    mediaType = entry.source.mediaTypeHint ?: MediaType.MOVIE,
+                                                    title = entry.source.title,
+                                                    releaseYear = entry.source.year,
+                                                    shelf = entry.source.shelf,
+                                                    onGoogleTv = entry.source.onGoogleTv,
+                                                ),
                                             ),
+                                            sourceName = "Bulk Import",
                                         )
                                     }
                                     imported++

@@ -7,12 +7,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -42,7 +36,6 @@ class OverDriveClient(
             val cleanLib = libraryKey.trim().lowercase(Locale.ROOT)
             require(cleanLib.isNotBlank()) { "Library key is blank" }
 
-            // Try ISBN-13 query first if available, then fall back to title (+ author)
             if (!isbn13.isNullOrBlank()) {
                 val isbnBody = fetchThunderMedia(cleanLib, isbn13.trim())
                 val parsed = parseThunderResponse(
@@ -112,8 +105,9 @@ class OverDriveClient(
             nowEpochMs: Long = System.currentTimeMillis(),
             json: Json = HttpClientFactory.json,
         ): LibraryAvailability {
-            val root = json.parseToJsonElement(jsonBody).jsonObject
-            val items = root["items"]?.jsonArray ?: JsonArray(emptyList())
+            val root = json.parseToJsonElement(jsonBody).objOrNull()
+                ?: return LibraryAvailability(libraryKey = libraryKey, checkedAtEpochMs = nowEpochMs)
+            val items = root["items"].arrOrNull() ?: JsonArray(emptyList())
             if (items.isEmpty()) {
                 return LibraryAvailability(libraryKey = libraryKey, checkedAtEpochMs = nowEpochMs)
             }
@@ -122,12 +116,12 @@ class OverDriveClient(
             val normTitle = normalize(targetTitle)
             val normAuthor = normalize(targetAuthor)
 
-            val matchedItems = items.map { it.jsonObject }.filter { item ->
+            val matchedItems = items.mapNotNull { it.objOrNull() }.filter { item ->
                 if (cleanIsbn != null && itemHasIsbn(item, cleanIsbn)) {
                     true
                 } else {
-                    val itemTitle = normalize(item["title"]?.jsonPrimitive?.contentOrNull.orEmpty())
-                    val itemCreator = normalize(item["firstCreatorName"]?.jsonPrimitive?.contentOrNull.orEmpty())
+                    val itemTitle = normalize(item["title"].strOrNull().orEmpty())
+                    val itemCreator = normalize(item["firstCreatorName"].strOrNull().orEmpty())
                     val titleMatches = itemTitle == normTitle ||
                         (normTitle.length >= 4 && itemTitle.startsWith(normTitle))
                     val authorMatches = normAuthor.isEmpty() ||
@@ -142,14 +136,14 @@ class OverDriveClient(
             var bestAudio: OverDriveFormatAvailability? = null
 
             for (item in matchedItems) {
-                val id = item["id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: continue
-                val typeId = item["type"]?.jsonObject?.get("id")?.jsonPrimitive?.contentOrNull
+                val id = item["id"].strOrNull()?.takeIf { it.isNotBlank() } ?: continue
+                val typeId = item["type"].objOrNull()?.get("id").strOrNull()
                     ?.lowercase(Locale.ROOT)
-                val availableCopies = item["availableCopies"]?.jsonPrimitive?.intOrNull ?: 0
-                val ownedCopies = item["ownedCopies"]?.jsonPrimitive?.intOrNull ?: 0
-                val holdsCount = item["holdsCount"]?.jsonPrimitive?.intOrNull ?: 0
-                val isAvailable = item["isAvailable"]?.jsonPrimitive?.booleanOrNull ?: (availableCopies > 0)
-                val waitDays = item["estimatedWaitDays"]?.jsonPrimitive?.intOrNull
+                val availableCopies = item["availableCopies"].intOrNullSafe() ?: 0
+                val ownedCopies = item["ownedCopies"].intOrNullSafe() ?: 0
+                val holdsCount = item["holdsCount"].intOrNullSafe() ?: 0
+                val isAvailable = item["isAvailable"].boolOrNullSafe() ?: (availableCopies > 0)
+                val waitDays = item["estimatedWaitDays"].intOrNullSafe()
 
                 val parsed = OverDriveFormatAvailability(
                     overdriveId = id,
@@ -204,13 +198,13 @@ class OverDriveClient(
         }
 
         private fun itemHasIsbn(item: JsonObject, cleanIsbn: String): Boolean {
-            val topIsbn = item["isbn"]?.jsonPrimitive?.contentOrNull?.filter { it.isDigit() }
+            val topIsbn = item["isbn"].strOrNull()?.filter { it.isDigit() }
             if (topIsbn == cleanIsbn) return true
-            val formats = item["formats"]?.jsonArray ?: return false
+            val formats = item["formats"].arrOrNull() ?: return false
             return formats.any { fmt ->
-                val identifiers = fmt.jsonObject["identifiers"]?.jsonArray ?: return@any false
+                val identifiers = fmt.objOrNull()?.get("identifiers").arrOrNull() ?: return@any false
                 identifiers.any { idObj ->
-                    val valClean = idObj.jsonObject["value"]?.jsonPrimitive?.contentOrNull?.filter { it.isDigit() }
+                    val valClean = idObj.objOrNull()?.get("value").strOrNull()?.filter { it.isDigit() }
                     valClean == cleanIsbn
                 }
             }

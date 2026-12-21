@@ -5,12 +5,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.doubleOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -53,20 +47,20 @@ class BookMetadataClient(
             .build()
 
         val body = execute(url.toString())
-        val docs = json.parseToJsonElement(body).jsonObject["docs"]?.jsonArray ?: JsonArray(emptyList())
+        val docs = json.parseToJsonElement(body).objOrNull()?.get("docs").arrOrNull() ?: JsonArray(emptyList())
         return docs.mapNotNull { elem ->
-            val obj = elem.jsonObject
-            val title = obj["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            val obj = elem.objOrNull() ?: return@mapNotNull null
+            val title = obj["title"].strOrNull()?.takeIf { it.isNotBlank() }
                 ?: return@mapNotNull null
-            val author = obj["author_name"]?.jsonArray?.firstOrNull()?.jsonPrimitive?.contentOrNull.orEmpty()
-            val isbns = obj["isbn"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+            val author = obj["author_name"].arrOrNull()?.firstOrNull().strOrNull().orEmpty()
+            val isbns = obj["isbn"].arrOrNull()?.mapNotNull { it.strOrNull() }.orEmpty()
             val isbn13 = isbns.firstOrNull { it.length == 13 && it.startsWith("97") }
                 ?: isbns.firstOrNull { it.length == 13 }
-            val coverId = obj["cover_i"]?.jsonPrimitive?.intOrNull
+            val coverId = obj["cover_i"].intOrNullSafe()
             val coverUrl = coverId?.let { "https://covers.openlibrary.org/b/id/$it-M.jpg" }
-            val pages = obj["number_of_pages_median"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
-            val year = obj["first_publish_year"]?.jsonPrimitive?.intOrNull?.toString()
-            val rating = obj["ratings_average"]?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+            val pages = obj["number_of_pages_median"].intOrNullSafe()?.takeIf { it > 0 }
+            val year = obj["first_publish_year"].intOrNullSafe()?.toString()
+            val rating = obj["ratings_average"].doubleOrNullSafe()?.takeIf { it > 0.0 }
 
             BookSearchResult(
                 title = title,
@@ -77,7 +71,7 @@ class BookMetadataClient(
                 releaseDate = year,
                 communityRating = rating,
                 communityRatingSource = if (rating != null) "Open Library" else null,
-                openLibraryKey = obj["key"]?.jsonPrimitive?.contentOrNull,
+                openLibraryKey = obj["key"].strOrNull(),
             )
         }
     }
@@ -89,26 +83,26 @@ class BookMetadataClient(
             .build()
 
         val body = execute(url.toString())
-        val items = json.parseToJsonElement(body).jsonObject["items"]?.jsonArray ?: JsonArray(emptyList())
+        val items = json.parseToJsonElement(body).objOrNull()?.get("items").arrOrNull() ?: JsonArray(emptyList())
         return items.mapNotNull { elem ->
-            val info = elem.jsonObject["volumeInfo"]?.jsonObject ?: return@mapNotNull null
-            val title = info["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            val info = elem.objOrNull()?.get("volumeInfo").objOrNull() ?: return@mapNotNull null
+            val title = info["title"].strOrNull()?.takeIf { it.isNotBlank() }
                 ?: return@mapNotNull null
-            val author = info["authors"]?.jsonArray?.firstOrNull()?.jsonPrimitive?.contentOrNull.orEmpty()
-            val isbn13 = info["industryIdentifiers"]?.jsonArray
-                ?.firstOrNull { it.jsonObject["type"]?.jsonPrimitive?.contentOrNull == "ISBN_13" }
-                ?.jsonObject?.get("identifier")?.jsonPrimitive?.contentOrNull
-            val thumbnail = info["imageLinks"]?.jsonObject?.get("thumbnail")?.jsonPrimitive?.contentOrNull
+            val author = info["authors"].arrOrNull()?.firstOrNull().strOrNull().orEmpty()
+            val isbn13 = info["industryIdentifiers"].arrOrNull()
+                ?.firstOrNull { it.objOrNull()?.get("type").strOrNull() == "ISBN_13" }
+                .objOrNull()?.get("identifier").strOrNull()
+            val thumbnail = info["imageLinks"].objOrNull()?.get("thumbnail").strOrNull()
                 ?.replace("http://", "https://")
-            val rating = info["averageRating"]?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+            val rating = info["averageRating"].doubleOrNullSafe()?.takeIf { it > 0.0 }
 
             BookSearchResult(
                 title = title,
                 author = author,
                 isbn13 = isbn13,
                 coverUrl = thumbnail,
-                pageCount = info["pageCount"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 },
-                releaseDate = info["publishedDate"]?.jsonPrimitive?.contentOrNull,
+                pageCount = info["pageCount"].intOrNullSafe()?.takeIf { it > 0 },
+                releaseDate = info["publishedDate"].strOrNull(),
                 communityRating = rating,
                 communityRatingSource = if (rating != null) "Google Books" else null,
             )

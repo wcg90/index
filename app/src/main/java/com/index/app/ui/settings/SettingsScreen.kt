@@ -307,7 +307,7 @@ fun SettingsScreen(
                 onClick = onOpenGoogleTvBulkImport,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Import Google TV Watchlist")
+                Text("Import Watchlist / CSV (Google TV & Sofa)")
             }
         }
 

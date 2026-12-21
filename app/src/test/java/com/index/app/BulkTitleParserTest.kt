@@ -2,8 +2,11 @@ package com.index.app
 
 import com.index.app.data.importer.BulkTitleParser
 import com.index.app.domain.model.MediaType
+import com.index.app.domain.model.WatchShelf
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BulkTitleParserTest {
@@ -75,5 +78,66 @@ class BulkTitleParserTest {
         assertEquals(MediaType.MOVIE, parsed[0].mediaTypeHint)
         assertEquals("Succession", parsed[1].title)
         assertEquals(MediaType.TV, parsed[1].mediaTypeHint)
+    }
+
+    @Test
+    fun parsesSnakeCaseGoogleTvAndSofaExportCsv() {
+        val csv = """
+            title,year,media_type,source,tmdb_id,status
+            Crystal Lake,,TV,Google TV Watchlist,,watchlist
+            Hokum,2026,MOVIE,Google Watchlist,,watchlist
+            Cape Fear,,TV,Sofa Export,277439,finished
+            Widow's Bay,,TV,Sofa Export,270476,watched
+            The Pitt,,TV,Sofa Export,250307,logbook
+            In the Dark (Murphy Mason),,TV,Sofa Export,,partial_excerpt
+            Source Code,,MOVIE,Sofa Export,45612,watchlist
+        """.trimIndent()
+
+        val parsed = BulkTitleParser.parseAuto(csv)
+        assertEquals(7, parsed.size)
+
+        val crystalLake = parsed[0]
+        assertEquals("Crystal Lake", crystalLake.title)
+        assertNull(crystalLake.year)
+        assertEquals(MediaType.TV, crystalLake.mediaTypeHint)
+        assertNull(crystalLake.tmdbId)
+        assertEquals(WatchShelf.WATCHLIST, crystalLake.shelf)
+        assertTrue(crystalLake.onGoogleTv)
+
+        val hokum = parsed[1]
+        assertEquals("Hokum", hokum.title)
+        assertEquals(2026, hokum.year)
+        assertEquals(MediaType.MOVIE, hokum.mediaTypeHint)
+        assertNull(hokum.tmdbId)
+        assertEquals(WatchShelf.WATCHLIST, hokum.shelf)
+        assertTrue(hokum.onGoogleTv)
+
+        val capeFear = parsed[2]
+        assertEquals(MediaType.TV, capeFear.mediaTypeHint)
+        assertEquals(277439, capeFear.tmdbId)
+        assertEquals(WatchShelf.WATCHED, capeFear.shelf)
+        assertFalse(capeFear.onGoogleTv)
+
+        val widowsBay = parsed[3]
+        assertEquals(270476, widowsBay.tmdbId)
+        assertEquals(WatchShelf.WATCHED, widowsBay.shelf)
+        assertFalse(widowsBay.onGoogleTv)
+
+        val thePitt = parsed[4]
+        assertEquals(250307, thePitt.tmdbId)
+        assertEquals(WatchShelf.WATCHED, thePitt.shelf)
+        assertFalse(thePitt.onGoogleTv)
+
+        val inTheDark = parsed[5]
+        assertEquals(MediaType.TV, inTheDark.mediaTypeHint)
+        assertNull(inTheDark.tmdbId)
+        assertEquals(WatchShelf.WATCHLIST, inTheDark.shelf)
+        assertFalse(inTheDark.onGoogleTv)
+
+        val sourceCode = parsed[6]
+        assertEquals(MediaType.MOVIE, sourceCode.mediaTypeHint)
+        assertEquals(45612, sourceCode.tmdbId)
+        assertEquals(WatchShelf.WATCHLIST, sourceCode.shelf)
+        assertFalse(sourceCode.onGoogleTv)
     }
 }

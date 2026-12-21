@@ -9,12 +9,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.doubleOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -46,11 +40,11 @@ class TmdbClient(
                 .build()
 
             val body = execute(url, apiKey)
-            val root = json.parseToJsonElement(body).jsonObject
-            val results = root["results"]?.jsonArray ?: JsonArray(emptyList())
+            val root = json.parseToJsonElement(body).objOrNull() ?: return@runCatching emptyList()
+            val results = root["results"].arrOrNull() ?: JsonArray(emptyList())
             results.mapNotNull { elem ->
-                val obj = elem.jsonObject
-                val mediaType = when (obj["media_type"]?.jsonPrimitive?.contentOrNull) {
+                val obj = elem.objOrNull() ?: return@mapNotNull null
+                val mediaType = when (obj["media_type"].strOrNull()) {
                     "movie" -> MediaType.MOVIE
                     "tv" -> MediaType.TV
                     else -> return@mapNotNull null
@@ -82,9 +76,9 @@ class TmdbClient(
             }
 
             val body = execute(builder.build(), apiKey)
-            val root = json.parseToJsonElement(body).jsonObject
-            val results = root["results"]?.jsonArray ?: JsonArray(emptyList())
-            results.mapNotNull { parseSearchResult(it.jsonObject, mediaType) }
+            val root = json.parseToJsonElement(body).objOrNull() ?: return@runCatching emptyList()
+            val results = root["results"].arrOrNull() ?: JsonArray(emptyList())
+            results.mapNotNull { elem -> elem.objOrNull()?.let { parseSearchResult(it, mediaType) } }
         }
     }
 
@@ -99,12 +93,12 @@ class TmdbClient(
                     .applyAuthParam(apiKey)
                     .build()
 
-                val root = json.parseToJsonElement(execute(url, apiKey)).jsonObject
-                val movieResult = root["movie_results"]?.jsonArray?.firstOrNull()?.jsonObject
+                val root = json.parseToJsonElement(execute(url, apiKey)).objOrNull() ?: return@runCatching null
+                val movieResult = root["movie_results"].arrOrNull()?.firstOrNull().objOrNull()
                 if (movieResult != null) {
                     return@runCatching parseSearchResult(movieResult, MediaType.MOVIE)
                 }
-                val tvResult = root["tv_results"]?.jsonArray?.firstOrNull()?.jsonObject
+                val tvResult = root["tv_results"].arrOrNull()?.firstOrNull().objOrNull()
                 if (tvResult != null) {
                     return@runCatching parseSearchResult(tvResult, MediaType.TV)
                 }
@@ -121,14 +115,15 @@ class TmdbClient(
                 .applyAuthParam(apiKey)
                 .build()
 
-            val obj = json.parseToJsonElement(execute(url, apiKey)).jsonObject
-            val title = obj["title"]?.jsonPrimitive?.contentOrNull ?: ""
-            val releaseDate = obj["release_date"]?.jsonPrimitive?.contentOrNull
+            val obj = json.parseToJsonElement(execute(url, apiKey)).objOrNull()
+                ?: error("TMDB returned unexpected movie response")
+            val title = obj["title"].strOrNull() ?: ""
+            val releaseDate = obj["release_date"].strOrNull()
             val releaseYear = releaseDate?.take(4)?.toIntOrNull()
-            val posterPath = obj["poster_path"]?.jsonPrimitive?.contentOrNull
-            val runtime = obj["runtime"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
-            val imdbId = obj["imdb_id"]?.jsonPrimitive?.contentOrNull
-                ?: obj["external_ids"]?.jsonObject?.get("imdb_id")?.jsonPrimitive?.contentOrNull
+            val posterPath = obj["poster_path"].strOrNull()
+            val runtime = obj["runtime"].intOrNullSafe()?.takeIf { it > 0 }
+            val imdbId = obj["imdb_id"].strOrNull()
+                ?: obj["external_ids"].objOrNull()?.get("imdb_id").strOrNull()
             val providers = parseUsFlatrateProviders(obj)
             val inTheaters = detectInTheaters(obj, releaseDate)
 
@@ -144,7 +139,7 @@ class TmdbClient(
                 releaseYear = releaseYear,
                 posterUrl = posterPath?.takeIf { it.isNotBlank() }?.let { "$posterBase$it" },
                 runtimeMinutes = runtime,
-                showStatus = obj["status"]?.jsonPrimitive?.contentOrNull,
+                showStatus = obj["status"].strOrNull(),
                 streamingProviders = providers,
                 inTheaters = inTheaters,
                 nextReleaseDate = nextRelease,
@@ -161,19 +156,20 @@ class TmdbClient(
                 .applyAuthParam(apiKey)
                 .build()
 
-            val obj = json.parseToJsonElement(execute(url, apiKey)).jsonObject
-            val title = obj["name"]?.jsonPrimitive?.contentOrNull ?: ""
-            val firstAir = obj["first_air_date"]?.jsonPrimitive?.contentOrNull
+            val obj = json.parseToJsonElement(execute(url, apiKey)).objOrNull()
+                ?: error("TMDB returned unexpected TV response")
+            val title = obj["name"].strOrNull() ?: ""
+            val firstAir = obj["first_air_date"].strOrNull()
             val releaseYear = firstAir?.take(4)?.toIntOrNull()
-            val posterPath = obj["poster_path"]?.jsonPrimitive?.contentOrNull
-            val episodeRuntime = obj["episode_run_time"]?.jsonArray?.firstOrNull()?.jsonPrimitive?.intOrNull
+            val posterPath = obj["poster_path"].strOrNull()
+            val episodeRuntime = obj["episode_run_time"].arrOrNull()?.firstOrNull().intOrNullSafe()
                 ?.takeIf { it > 0 }
-            val seasons = obj["number_of_seasons"]?.jsonPrimitive?.intOrNull
-            val imdbId = obj["external_ids"]?.jsonObject?.get("imdb_id")?.jsonPrimitive?.contentOrNull
+            val seasons = obj["number_of_seasons"].intOrNullSafe()
+            val imdbId = obj["external_ids"].objOrNull()?.get("imdb_id").strOrNull()
             val providers = parseUsFlatrateProviders(obj)
 
-            val nextAirDate = obj["next_episode_to_air"]?.jsonObject
-                ?.get("air_date")?.jsonPrimitive?.contentOrNull
+            val nextAirDate = obj["next_episode_to_air"].objOrNull()
+                ?.get("air_date").strOrNull()
                 ?.takeIf { it.isNotBlank() }
 
             WatchMetadataDetail(
@@ -185,7 +181,7 @@ class TmdbClient(
                 posterUrl = posterPath?.takeIf { it.isNotBlank() }?.let { "$posterBase$it" },
                 runtimeMinutes = episodeRuntime,
                 seasonCount = seasons,
-                showStatus = obj["status"]?.jsonPrimitive?.contentOrNull,
+                showStatus = obj["status"].strOrNull(),
                 streamingProviders = providers,
                 inTheaters = false,
                 nextReleaseDate = nextAirDate,
@@ -194,43 +190,43 @@ class TmdbClient(
     }
 
     private fun parseSearchResult(obj: JsonObject, mediaType: MediaType): WatchSearchResult? {
-        val id = obj["id"]?.jsonPrimitive?.intOrNull ?: return null
+        val id = obj["id"].intOrNullSafe() ?: return null
         val title = if (mediaType == MediaType.MOVIE) {
-            obj["title"]?.jsonPrimitive?.contentOrNull
+            obj["title"].strOrNull()
         } else {
-            obj["name"]?.jsonPrimitive?.contentOrNull
+            obj["name"].strOrNull()
         } ?: return null
         val dateStr = if (mediaType == MediaType.MOVIE) {
-            obj["release_date"]?.jsonPrimitive?.contentOrNull
+            obj["release_date"].strOrNull()
         } else {
-            obj["first_air_date"]?.jsonPrimitive?.contentOrNull
+            obj["first_air_date"].strOrNull()
         }
-        val posterPath = obj["poster_path"]?.jsonPrimitive?.contentOrNull
+        val posterPath = obj["poster_path"].strOrNull()
         return WatchSearchResult(
             tmdbId = id,
             mediaType = mediaType,
             title = title,
             releaseYear = dateStr?.take(4)?.toIntOrNull(),
             posterUrl = posterPath?.takeIf { it.isNotBlank() }?.let { "$posterBase$it" },
-            overview = obj["overview"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
-            voteAverage = obj["vote_average"]?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 },
+            overview = obj["overview"].strOrNull()?.takeIf { it.isNotBlank() },
+            voteAverage = obj["vote_average"].doubleOrNullSafe()?.takeIf { it > 0.0 },
         )
     }
 
     private fun parseUsFlatrateProviders(root: JsonObject): List<StreamingProvider> {
-        val usObj = root["watch/providers"]?.jsonObject
-            ?.get("results")?.jsonObject
-            ?.get("US")?.jsonObject
+        val usObj = root["watch/providers"].objOrNull()
+            ?.get("results").objOrNull()
+            ?.get("US").objOrNull()
             ?: return emptyList()
-        val flatrate = usObj["flatrate"]?.jsonArray ?: return emptyList()
+        val flatrate = usObj["flatrate"].arrOrNull() ?: return emptyList()
         return flatrate.mapNotNull { elem ->
-            val obj = elem.jsonObject
-            val id = obj["provider_id"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
-            val name = obj["provider_name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            val obj = elem.objOrNull() ?: return@mapNotNull null
+            val id = obj["provider_id"].intOrNullSafe() ?: return@mapNotNull null
+            val name = obj["provider_name"].strOrNull() ?: return@mapNotNull null
             StreamingProvider(
                 providerId = id,
                 providerName = name,
-                logoPath = obj["logo_path"]?.jsonPrimitive?.contentOrNull,
+                logoPath = obj["logo_path"].strOrNull(),
             )
         }.distinctBy { it.providerId }
     }
@@ -240,17 +236,17 @@ class TmdbClient(
         val windowStart = now.minusDays(75)
         val windowEnd = now.plusDays(14)
 
-        val usDates = root["release_dates"]?.jsonObject
-            ?.get("results")?.jsonArray
-            ?.firstOrNull { it.jsonObject["iso_3166_1"]?.jsonPrimitive?.contentOrNull == "US" }
-            ?.jsonObject?.get("release_dates")?.jsonArray
+        val usDates = root["release_dates"].objOrNull()
+            ?.get("results").arrOrNull()
+            ?.firstOrNull { it.objOrNull()?.get("iso_3166_1").strOrNull() == "US" }
+            .objOrNull()?.get("release_dates").arrOrNull()
 
         if (usDates != null) {
             val hasRecentTheatrical = usDates.any { elem ->
-                val obj = elem.jsonObject
-                val type = obj["type"]?.jsonPrimitive?.intOrNull ?: 0
+                val obj = elem.objOrNull() ?: return@any false
+                val type = obj["type"].intOrNullSafe() ?: 0
                 if (type != 2 && type != 3) return@any false
-                val date = obj["release_date"]?.jsonPrimitive?.contentOrNull?.take(10)
+                val date = obj["release_date"].strOrNull()?.take(10)
                     ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
                     ?: return@any false
                 !date.isBefore(windowStart) && !date.isAfter(windowEnd)
