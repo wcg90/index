@@ -62,15 +62,18 @@ jobs:
             printf 'keyPassword=%s\n' "$SIGNING_KEY_PASSWORD"
           } > keystore.properties
 
-      - name: Run unit tests and assemble release APK
-        run: bash ./gradlew testDebugUnitTest assembleRelease
+      - name: Run unit tests and build release APK & AAB
+        run: bash ./gradlew testDebugUnitTest assembleRelease bundleRelease
 
       - name: Verify release APK signature
         run: |
           set -euo pipefail
           APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          AAB_PATH="app/build/outputs/bundle/release/app-release.aab"
           test -f "$APK_PATH"
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK_PATH"
+          test -f "$AAB_PATH"
+          APKSIGNER="$(ls -1d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n1)"
+          "$APKSIGNER" verify --print-certs "$APK_PATH"
 
       - name: Publish GitHub Release
         env:
@@ -78,18 +81,22 @@ jobs:
         run: |
           set -euo pipefail
           APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          AAB_PATH="app/build/outputs/bundle/release/app-release.aab"
+          APP_NAME="$(sed -n 's/.*rootProject\.name[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' settings.gradle.kts 2>/dev/null | head -n1 || true)"
+          if [ -z "$APP_NAME" ]; then
+            APP_NAME="${GITHUB_REPOSITORY#*/}"
+          fi
           VERSION_NAME="$(sed -n 's/.*versionName[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n1)"
           VERSION_CODE="$(sed -n 's/.*versionCode[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -n1)"
           SHORT_SHA="$(git rev-parse --short HEAD)"
           COMMIT_MSG="$(git log -1 --pretty=%s)"
           TAG="v${VERSION_NAME:-1.0.0}-run.${GITHUB_RUN_NUMBER}-${SHORT_SHA}"
-
-          NOTES="$(printf 'Automated release from `%s`: %s\n\n- **Version:** %s (`versionCode %s`)\n- **Asset:** `app-release.apk` (signed with the unified release keystore for in-place updates)\n' \
+          NOTES="$(printf 'Automated release from `%s`: %s\n\n- **Version:** %s (`versionCode %s`)\n- **Assets:** `app-release.apk` and `app-release.aab` (signed with the unified release keystore for in-place updates & Google Play uploads)\n' \
             "$SHORT_SHA" "$COMMIT_MSG" "${VERSION_NAME:-1.0.0}" "${VERSION_CODE:-unknown}")"
 
-          gh release create "$TAG" "$APK_PATH" \
+          gh release create "$TAG" "$APK_PATH" "$AAB_PATH" \
             --repo "${{ github.repository }}" \
-            --title "Index v${VERSION_NAME:-1.0.0} (build ${GITHUB_RUN_NUMBER})" \
+            --title "${APP_NAME} v${VERSION_NAME:-1.0.0} (build ${GITHUB_RUN_NUMBER})" \
             --notes "$NOTES" \
             --latest
 

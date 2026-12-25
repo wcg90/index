@@ -14,7 +14,7 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.index.app"
+        applicationId = "com.wcg90.index"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
