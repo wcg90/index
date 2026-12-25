@@ -62,8 +62,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,11 +83,19 @@ import com.index.app.domain.model.WatchShelf
 import kotlinx.coroutines.launch
 import java.util.Locale
 
+private enum class WatchSearchScope(val label: String) {
+    ALL("All"),
+    LIBRARY("My List"),
+    CATALOG("Add New"),
+}
+
 @Composable
 fun WatchScreen(
     viewModel: WatchViewModel,
     mediaType: MediaType,
     settings: UserSettings,
+    searchFocusRequester: FocusRequester = remember { FocusRequester() },
+    focusSearchTrigger: Int = 0,
     onOpenAdd: () -> Unit,
     onOpenAddManual: (title: String, shelf: WatchShelf) -> Unit,
     onOpenBulkImport: () -> Unit,
@@ -94,16 +105,33 @@ fun WatchScreen(
     var selectedItem by remember { mutableStateOf<WatchItemEntity?>(null) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var shelfMenuExpanded by remember { mutableStateOf(false) }
+    var searchScope by remember { mutableStateOf(WatchSearchScope.ALL) }
+    var expandAllLocalMatches by remember { mutableStateOf(false) }
     var quickAddShelf by remember(state.selectedShelf) {
         mutableStateOf(state.selectedShelf ?: WatchShelf.WATCHLIST)
     }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val snackbarHostState = remember { SnackbarHostState() }
     val trimmedQuery = state.searchQuery.trim()
     val pluralLabel = if (mediaType == MediaType.MOVIE) "movies" else "TV shows"
     val addSectionTitle = if (mediaType == MediaType.MOVIE) "Add New Movies" else "Add New TV Shows"
+
+    LaunchedEffect(focusSearchTrigger) {
+        if (focusSearchTrigger > 0) {
+            runCatching { searchFocusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
+
+    LaunchedEffect(trimmedQuery) {
+        expandAllLocalMatches = false
+        if (trimmedQuery.isEmpty()) {
+            searchScope = WatchSearchScope.ALL
+        }
+    }
 
     LaunchedEffect(state.statusMessage) {
         state.statusMessage?.let { msg ->
@@ -147,9 +175,11 @@ fun WatchScreen(
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .focusRequester(searchFocusRequester)
                     .padding(horizontal = 16.dp, vertical = 8.dp),
             )
 
+            if (trimmedQuery.isEmpty()) {
             // Shelf filters
             Row(
                 modifier = Modifier
@@ -276,6 +306,85 @@ fun WatchScreen(
                         )
                     }
             }
+            } else {
+                // Single compact unified Search & Add bar above the keyboard
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilterChip(
+                        selected = searchScope == WatchSearchScope.ALL,
+                        onClick = { searchScope = WatchSearchScope.ALL },
+                        label = { Text("All") },
+                    )
+                    FilterChip(
+                        selected = searchScope == WatchSearchScope.LIBRARY,
+                        onClick = { searchScope = WatchSearchScope.LIBRARY },
+                        label = { Text("My List (${state.filteredItems.size})") },
+                    )
+                    FilterChip(
+                        selected = searchScope == WatchSearchScope.CATALOG,
+                        onClick = { searchScope = WatchSearchScope.CATALOG },
+                        leadingIcon = if (state.isSearchingInlineRemote) {
+                            {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        label = {
+                            Text(
+                                if (state.inlineSearchedQuery == trimmedQuery && !state.isSearchingInlineRemote) {
+                                    "Add New (${state.inlineRemoteResults.size})"
+                                } else {
+                                    "Add New"
+                                },
+                            )
+                        },
+                    )
+                    Box {
+                        AssistChip(
+                            onClick = { shelfMenuExpanded = true },
+                            label = { Text("To: ${quickAddShelf.displayName}") },
+                            trailingIcon = {
+                                Icon(
+                                    Icons.Filled.ArrowDropDown,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                        )
+                        DropdownMenu(
+                            expanded = shelfMenuExpanded,
+                            onDismissRequest = { shelfMenuExpanded = false },
+                        ) {
+                            WatchShelf.entries.forEach { option ->
+                                DropdownMenuItem(
+                                    text = { Text(option.displayName) },
+                                    onClick = {
+                                        quickAddShelf = option
+                                        shelfMenuExpanded = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    AssistChip(
+                        onClick = { onOpenAddManual(trimmedQuery, quickAddShelf) },
+                        leadingIcon = {
+                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        label = { Text("Manual") },
+                    )
+                }
+            }
 
             if (trimmedQuery.isEmpty()) {
                 if (state.filteredItems.isEmpty()) {
@@ -315,251 +424,242 @@ fun WatchScreen(
                 } else {
                     0
                 }
+                val visibleLocalItems = if (searchScope == WatchSearchScope.ALL && !expandAllLocalMatches) {
+                    state.filteredItems.take(2)
+                } else {
+                    state.filteredItems
+                }
 
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    if (state.filteredItems.isNotEmpty()) {
-                        val addNewHeaderIndex = 1 + state.filteredItems.size
-                        item(key = "local_search_header") {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "In Your Library (${state.filteredItems.size})",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                if (state.filteredItems.size > 2) {
-                                    TextButton(
-                                        onClick = {
-                                            scope.launch {
-                                                listState.animateScrollToItem(addNewHeaderIndex)
-                                            }
-                                        },
-                                    ) {
-                                        val label = if (state.inlineRemoteResults.isNotEmpty()) {
-                                            "Add new (${state.inlineRemoteResults.size}) ↓"
-                                        } else {
-                                            "Add new ↓"
-                                        }
-                                        Text(label)
-                                    }
-                                }
-                            }
-                        }
-
-                        items(state.filteredItems, key = { it.id }) { item ->
-                            WatchCard(
-                                item = item,
-                                subscribedProviderIds = settings.selectedStreamingProviderIds,
-                                onClick = { selectedItem = item },
-                                onToggleGoogleTv = { viewModel.toggleGoogleTv(item) },
-                                onIncrementEpisode = { viewModel.incrementEpisode(item) },
-                            )
-                        }
-                    } else {
-                        item(key = "no_local_matches") {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = "No $pluralLabel in your library match \"$trimmedQuery\".",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                if (otherFilterMatches > 0) {
-                                    TextButton(
-                                        onClick = {
-                                            viewModel.selectShelf(null)
-                                            viewModel.selectSpecialFilter(WatchSpecialFilter.ALL)
-                                            viewModel.selectProvider(null)
-                                        },
-                                        contentPadding = PaddingValues(0.dp),
-                                    ) {
-                                        Text("Show $otherFilterMatches in other filters")
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    item(key = "add_new_header") {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (state.filteredItems.isNotEmpty()) {
-                                HorizontalDivider(modifier = Modifier.padding(top = 4.dp))
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = addSectionTitle,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                Box {
-                                    AssistChip(
-                                        onClick = { shelfMenuExpanded = true },
-                                        label = { Text("To: ${quickAddShelf.displayName}") },
-                                        trailingIcon = {
-                                            Icon(
-                                                Icons.Filled.ArrowDropDown,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        },
-                                    )
-                                    DropdownMenu(
-                                        expanded = shelfMenuExpanded,
-                                        onDismissRequest = { shelfMenuExpanded = false },
-                                    ) {
-                                        WatchShelf.entries.forEach { option ->
-                                            DropdownMenuItem(
-                                                text = { Text(option.displayName) },
-                                                onClick = {
-                                                    quickAddShelf = option
-                                                    shelfMenuExpanded = false
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (settings.tmdbApiKey.isBlank()) {
-                        item(key = "missing_tmdb_key") {
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
+                    if (searchScope != WatchSearchScope.CATALOG) {
+                        if (state.filteredItems.isNotEmpty()) {
+                            item(key = "local_search_header") {
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        text = "Add a TMDB API key in Settings to search and add $pluralLabel online.",
-                                        style = MaterialTheme.typography.bodySmall,
+                                        text = "In Your Library (${state.filteredItems.size})",
+                                        style = MaterialTheme.typography.titleSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.weight(1f),
                                     )
-                                    Spacer(Modifier.width(8.dp))
-                                    TextButton(onClick = onOpenSettings) {
-                                        Text("Open Settings")
+                                    if (searchScope == WatchSearchScope.ALL && state.filteredItems.size > 2) {
+                                        TextButton(
+                                            onClick = { expandAllLocalMatches = !expandAllLocalMatches },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                        ) {
+                                            Text(
+                                                if (expandAllLocalMatches) "Show fewer"
+                                                else "Show all (${state.filteredItems.size})",
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (searchScope == WatchSearchScope.ALL) {
+                                items(visibleLocalItems, key = { "compact_${it.id}" }) { item ->
+                                    CompactWatchRow(
+                                        item = item,
+                                        onClick = { selectedItem = item },
+                                    )
+                                }
+                            } else {
+                                items(state.filteredItems, key = { it.id }) { item ->
+                                    WatchCard(
+                                        item = item,
+                                        subscribedProviderIds = settings.selectedStreamingProviderIds,
+                                        onClick = { selectedItem = item },
+                                        onToggleGoogleTv = { viewModel.toggleGoogleTv(item) },
+                                        onIncrementEpisode = { viewModel.incrementEpisode(item) },
+                                    )
+                                }
+                            }
+                        } else if (searchScope == WatchSearchScope.LIBRARY) {
+                            item(key = "no_local_matches") {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "No $pluralLabel in your library match \"$trimmedQuery\".",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    if (otherFilterMatches > 0) {
+                                        TextButton(
+                                            onClick = {
+                                                viewModel.selectShelf(null)
+                                                viewModel.selectSpecialFilter(WatchSpecialFilter.ALL)
+                                                viewModel.selectProvider(null)
+                                            },
+                                            contentPadding = PaddingValues(0.dp),
+                                        ) {
+                                            Text("Show $otherFilterMatches in other filters")
+                                        }
                                     }
                                 }
                             }
                         }
-                    } else if (trimmedQuery.length < 2 &&
-                        state.inlineSearchedQuery != trimmedQuery &&
-                        !state.isSearchingInlineRemote
-                    ) {
-                        item(key = "short_query_hint") {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "Type at least 2 characters to search TMDB.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(onClick = viewModel::triggerInlineRemoteSearchNow) {
-                                    Text("Search")
-                                }
-                            }
-                        }
-                    } else if (state.isSearchingInlineRemote && state.inlineRemoteResults.isEmpty()) {
-                        item(key = "remote_loading") {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.padding(vertical = 8.dp),
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                )
-                                Text(
-                                    text = "Searching TMDB for \"$trimmedQuery\"…",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    } else if (state.inlineRemoteError != null) {
-                        item(key = "remote_error") {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = state.inlineRemoteError.orEmpty(),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(onClick = viewModel::triggerInlineRemoteSearchNow) {
-                                    Text("Retry")
-                                }
-                            }
-                        }
-                    } else {
-                        itemsIndexed(
-                            items = state.inlineRemoteResults,
-                            key = { idx, r -> "remote_watch_${idx}_${r.tmdbId}" },
-                        ) { _, result ->
-                            val existingItem = LibrarySearchMatcher.findMatchingWatchItem(result, state.allItems)
-                            RemoteWatchResultCard(
-                                result = result,
-                                existingItem = existingItem,
-                                isAdding = result.tmdbId in state.addingTmdbIds,
-                                onAdd = { viewModel.addFromTmdb(result, quickAddShelf) },
-                                onOpenExisting = { item -> selectedItem = item },
-                            )
-                        }
-                        if (!state.isSearchingInlineRemote &&
-                            state.inlineRemoteError == null &&
-                            state.inlineSearchedQuery == trimmedQuery &&
-                            state.inlineRemoteResults.isEmpty()
-                        ) {
-                            item(key = "no_remote_matches") {
-                                Text(
-                                    text = "No TMDB matches found for \"$trimmedQuery\".",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
                     }
 
-                    item(key = "manual_add_watch") {
-                        OutlinedButton(
-                            onClick = { onOpenAddManual(trimmedQuery, quickAddShelf) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp),
+                    if (searchScope != WatchSearchScope.LIBRARY) {
+                        item(key = "add_new_header") {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (searchScope == WatchSearchScope.ALL && state.filteredItems.isNotEmpty()) {
+                                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = addSectionTitle,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    if (state.isSearchingInlineRemote) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (settings.tmdbApiKey.isBlank()) {
+                            item(key = "missing_tmdb_key") {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "Add a TMDB API key in Settings to search and add $pluralLabel online.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        TextButton(onClick = onOpenSettings) {
+                                            Text("Open Settings")
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (trimmedQuery.length < 2 &&
+                            state.inlineSearchedQuery != trimmedQuery &&
+                            !state.isSearchingInlineRemote
                         ) {
-                            Icon(Icons.Filled.Add, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "Add \"$trimmedQuery\" manually",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            item(key = "short_query_hint") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "Type at least 2 characters to search TMDB.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(onClick = viewModel::triggerInlineRemoteSearchNow) {
+                                        Text("Search")
+                                    }
+                                }
+                            }
+                        } else if (state.isSearchingInlineRemote && state.inlineRemoteResults.isEmpty()) {
+                            item(key = "remote_loading") {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(vertical = 6.dp),
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                    Text(
+                                        text = "Searching TMDB for \"$trimmedQuery\"…",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        } else if (state.inlineRemoteError != null) {
+                            item(key = "remote_error") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = state.inlineRemoteError.orEmpty(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(onClick = viewModel::triggerInlineRemoteSearchNow) {
+                                        Text("Retry")
+                                    }
+                                }
+                            }
+                        } else {
+                            itemsIndexed(
+                                items = state.inlineRemoteResults,
+                                key = { idx, r -> "remote_watch_${idx}_${r.tmdbId}" },
+                            ) { _, result ->
+                                val existingItem = LibrarySearchMatcher.findMatchingWatchItem(result, state.allItems)
+                                RemoteWatchResultCard(
+                                    result = result,
+                                    existingItem = existingItem,
+                                    isAdding = result.tmdbId in state.addingTmdbIds,
+                                    onAdd = { viewModel.addFromTmdb(result, quickAddShelf) },
+                                    onOpenExisting = { item -> selectedItem = item },
+                                )
+                            }
+                            if (!state.isSearchingInlineRemote &&
+                                state.inlineRemoteError == null &&
+                                state.inlineSearchedQuery == trimmedQuery &&
+                                state.inlineRemoteResults.isEmpty()
+                            ) {
+                                item(key = "no_remote_matches") {
+                                    Text(
+                                        text = "No TMDB matches found for \"$trimmedQuery\".",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+
+                        item(key = "manual_add_watch") {
+                            OutlinedButton(
+                                onClick = { onOpenAddManual(trimmedQuery, quickAddShelf) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
+                            ) {
+                                Icon(Icons.Filled.Add, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Add \"$trimmedQuery\" manually",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }
@@ -588,6 +688,80 @@ fun WatchScreen(
             },
             onRefreshMetadata = { viewModel.refreshMetadata(latest) },
         )
+    }
+}
+
+@Composable
+private fun CompactWatchRow(
+    item: WatchItemEntity,
+    onClick: () -> Unit,
+) {
+    ElevatedCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(12.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(34.dp)
+                    .height(50.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (!item.posterUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = item.posterUrl,
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (item.mediaType == MediaType.MOVIE) Icons.Filled.Movie else Icons.Filled.LiveTv,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                item.releaseYear?.let { year ->
+                    Text(
+                        text = year.toString(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                shape = RoundedCornerShape(8.dp),
+            ) {
+                Text(
+                    text = item.shelf.displayName,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+            }
+        }
     }
 }
 

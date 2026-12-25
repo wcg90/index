@@ -25,10 +25,12 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -130,6 +132,12 @@ fun IndexApp(
         var addWatchRequest by remember { mutableStateOf<AddWatchRequest?>(null) }
         var showGoogleTvBulkSheet by remember { mutableStateOf(false) }
         var showAskGeminiSheet by remember { mutableStateOf(false) }
+        val booksSearchFocus = remember { FocusRequester() }
+        val moviesSearchFocus = remember { FocusRequester() }
+        val tvSearchFocus = remember { FocusRequester() }
+        var booksFocusTrigger by remember { mutableIntStateOf(0) }
+        var moviesFocusTrigger by remember { mutableIntStateOf(0) }
+        var tvFocusTrigger by remember { mutableIntStateOf(0) }
 
         Scaffold(
             topBar = {
@@ -150,30 +158,9 @@ fun IndexApp(
                                 IconButton(
                                     onClick = {
                                         when (activeTab) {
-                                            IndexTab.BOOKS -> {
-                                                val s = booksVm.uiState.value
-                                                addBookRequest = AddBookRequest(
-                                                    initialQuery = s.searchQuery.trim(),
-                                                    initialShelf = s.selectedShelf ?: BookShelf.UP_NEXT,
-                                                    initialFormat = s.selectedFormat ?: BookFormat.KINDLE,
-                                                )
-                                            }
-                                            IndexTab.MOVIES -> {
-                                                val s = moviesVm.uiState.value
-                                                addWatchRequest = AddWatchRequest(
-                                                    mediaType = MediaType.MOVIE,
-                                                    initialQuery = s.searchQuery.trim(),
-                                                    initialShelf = s.selectedShelf ?: WatchShelf.WATCHLIST,
-                                                )
-                                            }
-                                            IndexTab.TV -> {
-                                                val s = tvVm.uiState.value
-                                                addWatchRequest = AddWatchRequest(
-                                                    mediaType = MediaType.TV,
-                                                    initialQuery = s.searchQuery.trim(),
-                                                    initialShelf = s.selectedShelf ?: WatchShelf.WATCHLIST,
-                                                )
-                                            }
+                                            IndexTab.BOOKS -> booksFocusTrigger++
+                                            IndexTab.MOVIES -> moviesFocusTrigger++
+                                            IndexTab.TV -> tvFocusTrigger++
                                             else -> Unit
                                         }
                                     },
@@ -228,14 +215,9 @@ fun IndexApp(
                 composable(IndexTab.BOOKS.route) {
                     BooksScreen(
                         viewModel = booksVm,
-                        onOpenAdd = {
-                            val s = booksVm.uiState.value
-                            addBookRequest = AddBookRequest(
-                                initialQuery = s.searchQuery.trim(),
-                                initialShelf = s.selectedShelf ?: BookShelf.UP_NEXT,
-                                initialFormat = s.selectedFormat ?: BookFormat.KINDLE,
-                            )
-                        },
+                        searchFocusRequester = booksSearchFocus,
+                        focusSearchTrigger = booksFocusTrigger,
+                        onOpenAdd = { booksFocusTrigger++ },
                         onOpenAddManual = { title, shelf, format ->
                             addBookRequest = AddBookRequest(
                                 initialQuery = title,
@@ -251,14 +233,9 @@ fun IndexApp(
                         viewModel = moviesVm,
                         mediaType = MediaType.MOVIE,
                         settings = settings,
-                        onOpenAdd = {
-                            val s = moviesVm.uiState.value
-                            addWatchRequest = AddWatchRequest(
-                                mediaType = MediaType.MOVIE,
-                                initialQuery = s.searchQuery.trim(),
-                                initialShelf = s.selectedShelf ?: WatchShelf.WATCHLIST,
-                            )
-                        },
+                        searchFocusRequester = moviesSearchFocus,
+                        focusSearchTrigger = moviesFocusTrigger,
+                        onOpenAdd = { moviesFocusTrigger++ },
                         onOpenAddManual = { title, shelf ->
                             addWatchRequest = AddWatchRequest(
                                 mediaType = MediaType.MOVIE,
@@ -276,14 +253,9 @@ fun IndexApp(
                         viewModel = tvVm,
                         mediaType = MediaType.TV,
                         settings = settings,
-                        onOpenAdd = {
-                            val s = tvVm.uiState.value
-                            addWatchRequest = AddWatchRequest(
-                                mediaType = MediaType.TV,
-                                initialQuery = s.searchQuery.trim(),
-                                initialShelf = s.selectedShelf ?: WatchShelf.WATCHLIST,
-                            )
-                        },
+                        searchFocusRequester = tvSearchFocus,
+                        focusSearchTrigger = tvFocusTrigger,
+                        onOpenAdd = { tvFocusTrigger++ },
                         onOpenAddManual = { title, shelf ->
                             addWatchRequest = AddWatchRequest(
                                 mediaType = MediaType.TV,

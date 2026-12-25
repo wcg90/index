@@ -181,8 +181,9 @@ class BooksViewModel(
             inlineSearchedQuery.value = ""
         } else {
             inlineRemoteError.value = null
+            isSearchingInlineRemote.value = true
             inlineSearchJob = viewModelScope.launch {
-                delay(450L)
+                delay(300L)
                 executeInlineRemoteSearch(trimmed)
             }
         }

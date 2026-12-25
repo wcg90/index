@@ -62,8 +62,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,9 +84,17 @@ import com.index.app.domain.model.LibrarySearchMatcher
 import kotlinx.coroutines.launch
 import java.util.Locale
 
+private enum class BookSearchScope(val label: String) {
+    ALL("All"),
+    LIBRARY("My List"),
+    CATALOG("Add New"),
+}
+
 @Composable
 fun BooksScreen(
     viewModel: BooksViewModel,
+    searchFocusRequester: FocusRequester = remember { FocusRequester() },
+    focusSearchTrigger: Int = 0,
     onOpenAdd: () -> Unit,
     onOpenAddManual: (title: String, shelf: BookShelf, format: BookFormat) -> Unit,
 ) {
@@ -92,6 +103,8 @@ fun BooksScreen(
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var shelfMenuExpanded by remember { mutableStateOf(false) }
     var formatMenuExpanded by remember { mutableStateOf(false) }
+    var searchScope by remember { mutableStateOf(BookSearchScope.ALL) }
+    var expandAllLocalMatches by remember { mutableStateOf(false) }
     var quickAddShelf by remember(state.selectedShelf) {
         mutableStateOf(state.selectedShelf ?: BookShelf.UP_NEXT)
     }
@@ -101,8 +114,23 @@ fun BooksScreen(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val snackbarHostState = remember { SnackbarHostState() }
     val trimmedQuery = state.searchQuery.trim()
+
+    LaunchedEffect(focusSearchTrigger) {
+        if (focusSearchTrigger > 0) {
+            runCatching { searchFocusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
+
+    LaunchedEffect(trimmedQuery) {
+        expandAllLocalMatches = false
+        if (trimmedQuery.isEmpty()) {
+            searchScope = BookSearchScope.ALL
+        }
+    }
 
     LaunchedEffect(state.statusMessage) {
         state.statusMessage?.let { msg ->
@@ -144,9 +172,11 @@ fun BooksScreen(
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .focusRequester(searchFocusRequester)
                     .padding(horizontal = 16.dp, vertical = 8.dp),
             )
 
+            if (trimmedQuery.isEmpty()) {
             // Shelf filters + Series grouping toggle
             Row(
                 modifier = Modifier
@@ -233,6 +263,112 @@ fun BooksScreen(
                     )
                 }
             }
+            } else {
+                // Single compact unified Search & Add bar above the keyboard
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilterChip(
+                        selected = searchScope == BookSearchScope.ALL,
+                        onClick = { searchScope = BookSearchScope.ALL },
+                        label = { Text("All") },
+                    )
+                    FilterChip(
+                        selected = searchScope == BookSearchScope.LIBRARY,
+                        onClick = { searchScope = BookSearchScope.LIBRARY },
+                        label = { Text("My List (${state.filteredBooks.size})") },
+                    )
+                    FilterChip(
+                        selected = searchScope == BookSearchScope.CATALOG,
+                        onClick = { searchScope = BookSearchScope.CATALOG },
+                        leadingIcon = if (state.isSearchingInlineRemote) {
+                            {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        label = {
+                            Text(
+                                if (state.inlineSearchedQuery == trimmedQuery && !state.isSearchingInlineRemote) {
+                                    "Add New (${state.inlineRemoteResults.size})"
+                                } else {
+                                    "Add New"
+                                },
+                            )
+                        },
+                    )
+                    Box {
+                        AssistChip(
+                            onClick = { shelfMenuExpanded = true },
+                            label = { Text("To: ${quickAddShelf.displayName}") },
+                            trailingIcon = {
+                                Icon(
+                                    Icons.Filled.ArrowDropDown,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                        )
+                        DropdownMenu(
+                            expanded = shelfMenuExpanded,
+                            onDismissRequest = { shelfMenuExpanded = false },
+                        ) {
+                            BookShelf.entries.forEach { option ->
+                                DropdownMenuItem(
+                                    text = { Text(option.displayName) },
+                                    onClick = {
+                                        quickAddShelf = option
+                                        shelfMenuExpanded = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    Box {
+                        AssistChip(
+                            onClick = { formatMenuExpanded = true },
+                            label = { Text(quickAddFormat.displayName) },
+                            trailingIcon = {
+                                Icon(
+                                    Icons.Filled.ArrowDropDown,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                        )
+                        DropdownMenu(
+                            expanded = formatMenuExpanded,
+                            onDismissRequest = { formatMenuExpanded = false },
+                        ) {
+                            BookFormat.entries.forEach { option ->
+                                DropdownMenuItem(
+                                    text = { Text(option.displayName) },
+                                    onClick = {
+                                        quickAddFormat = option
+                                        formatMenuExpanded = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    AssistChip(
+                        onClick = { onOpenAddManual(trimmedQuery, quickAddShelf, quickAddFormat) },
+                        leadingIcon = {
+                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        label = { Text("Manual") },
+                    )
+                }
+            }
 
             if (trimmedQuery.isEmpty()) {
                 if (state.filteredBooks.isEmpty()) {
@@ -285,16 +421,6 @@ fun BooksScreen(
                     }
                 }
             } else {
-                val sortedGroups = if (state.groupBySeries && state.filteredBooks.isNotEmpty()) {
-                    state.filteredBooks.groupBy {
-                        it.seriesName?.takeIf { s -> s.isNotBlank() } ?: "Standalone"
-                    }.entries.sortedWith(
-                        compareBy<Map.Entry<String, List<BookEntity>>> { it.key == "Standalone" }
-                            .thenBy { it.key.lowercase(Locale.ROOT) },
-                    )
-                } else {
-                    emptyList()
-                }
                 val otherFilterMatches = if (state.filteredBooks.isEmpty() &&
                     (state.selectedShelf != null || state.selectedFormat != null)
                 ) {
@@ -302,59 +428,54 @@ fun BooksScreen(
                 } else {
                     0
                 }
+                val visibleLocalBooks = if (searchScope == BookSearchScope.ALL && !expandAllLocalMatches) {
+                    state.filteredBooks.take(2)
+                } else {
+                    state.filteredBooks
+                }
 
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    if (state.filteredBooks.isNotEmpty()) {
-                        val addNewHeaderIndex = 1 +
-                            (if (state.groupBySeries) sortedGroups.size else 0) +
-                            state.filteredBooks.size
-                        item(key = "local_search_header") {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "In Your Library (${state.filteredBooks.size})",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                if (state.filteredBooks.size > 2) {
-                                    TextButton(
-                                        onClick = {
-                                            scope.launch {
-                                                listState.animateScrollToItem(addNewHeaderIndex)
-                                            }
-                                        },
-                                    ) {
-                                        val label = if (state.inlineRemoteResults.isNotEmpty()) {
-                                            "Add new (${state.inlineRemoteResults.size}) ↓"
-                                        } else {
-                                            "Add new ↓"
+                    if (searchScope != BookSearchScope.CATALOG) {
+                        if (state.filteredBooks.isNotEmpty()) {
+                            item(key = "local_search_header") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "In Your Library (${state.filteredBooks.size})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    if (searchScope == BookSearchScope.ALL && state.filteredBooks.size > 2) {
+                                        TextButton(
+                                            onClick = { expandAllLocalMatches = !expandAllLocalMatches },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                        ) {
+                                            Text(
+                                                if (expandAllLocalMatches) "Show fewer"
+                                                else "Show all (${state.filteredBooks.size})",
+                                            )
                                         }
-                                        Text(label)
                                     }
                                 }
                             }
-                        }
 
-                        if (state.groupBySeries) {
-                            sortedGroups.forEach { (groupTitle, itemsInGroup) ->
-                                item(key = "header_$groupTitle") {
-                                    Text(
-                                        text = "$groupTitle (${itemsInGroup.size})",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
+                            if (searchScope == BookSearchScope.ALL) {
+                                items(visibleLocalBooks, key = { "compact_${it.id}" }) { book ->
+                                    CompactBookRow(
+                                        book = book,
+                                        onClick = { selectedBook = book },
                                     )
                                 }
-                                val sortedItems = itemsInGroup.sortedBy { it.seriesPosition ?: Double.MAX_VALUE }
-                                items(sortedItems, key = { it.id }) { book ->
+                            } else {
+                                items(state.filteredBooks, key = { it.id }) { book ->
                                     BookCard(
                                         book = book,
                                         libbyLibraries = state.libbyLibraries,
@@ -362,212 +483,158 @@ fun BooksScreen(
                                     )
                                 }
                             }
+                        } else if (searchScope == BookSearchScope.LIBRARY) {
+                            item(key = "no_local_matches") {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "No books in your library match \"$trimmedQuery\".",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    if (otherFilterMatches > 0) {
+                                        TextButton(
+                                            onClick = {
+                                                viewModel.selectShelf(null)
+                                                viewModel.selectFormat(null)
+                                            },
+                                            contentPadding = PaddingValues(0.dp),
+                                        ) {
+                                            Text("Show $otherFilterMatches in other shelves")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (searchScope != BookSearchScope.LIBRARY) {
+                        item(key = "add_new_header") {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (searchScope == BookSearchScope.ALL && state.filteredBooks.isNotEmpty()) {
+                                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "Add New Books",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    if (state.isSearchingInlineRemote) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (trimmedQuery.length < 2 &&
+                            state.inlineSearchedQuery != trimmedQuery &&
+                            !state.isSearchingInlineRemote
+                        ) {
+                            item(key = "short_query_hint") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "Type at least 2 characters to search online catalog.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(onClick = viewModel::triggerInlineRemoteSearchNow) {
+                                        Text("Search")
+                                    }
+                                }
+                            }
+                        } else if (state.isSearchingInlineRemote && state.inlineRemoteResults.isEmpty()) {
+                            item(key = "remote_loading") {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(vertical = 6.dp),
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                    Text(
+                                        text = "Searching catalog for \"$trimmedQuery\"…",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        } else if (state.inlineRemoteError != null) {
+                            item(key = "remote_error") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = state.inlineRemoteError.orEmpty(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(onClick = viewModel::triggerInlineRemoteSearchNow) {
+                                        Text("Retry")
+                                    }
+                                }
+                            }
                         } else {
-                            items(state.filteredBooks, key = { it.id }) { book ->
-                                BookCard(
-                                    book = book,
-                                    libbyLibraries = state.libbyLibraries,
-                                    onClick = { selectedBook = book },
+                            itemsIndexed(
+                                items = state.inlineRemoteResults,
+                                key = { idx, r ->
+                                    "remote_book_${idx}_${r.hardcoverId ?: r.isbn13 ?: r.openLibraryKey ?: r.title}"
+                                },
+                            ) { _, result ->
+                                val existingBook = LibrarySearchMatcher.findMatchingBook(result, state.allBooks)
+                                RemoteBookResultCard(
+                                    result = result,
+                                    existingBook = existingBook,
+                                    onAdd = { viewModel.addFromSearch(result, quickAddShelf, quickAddFormat) },
+                                    onOpenExisting = { book -> selectedBook = book },
                                 )
                             }
-                        }
-                    } else {
-                        item(key = "no_local_matches") {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = "No books in your library match \"$trimmedQuery\".",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                if (otherFilterMatches > 0) {
-                                    TextButton(
-                                        onClick = {
-                                            viewModel.selectShelf(null)
-                                            viewModel.selectFormat(null)
-                                        },
-                                        contentPadding = PaddingValues(0.dp),
-                                    ) {
-                                        Text("Show $otherFilterMatches in other shelves")
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    item(key = "add_new_header") {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (state.filteredBooks.isNotEmpty()) {
-                                HorizontalDivider(modifier = Modifier.padding(top = 4.dp))
-                            }
-                            Text(
-                                text = "Add New Books",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                            Row(
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                            if (!state.isSearchingInlineRemote &&
+                                state.inlineRemoteError == null &&
+                                state.inlineSearchedQuery == trimmedQuery &&
+                                state.inlineRemoteResults.isEmpty()
                             ) {
-                                Box {
-                                    AssistChip(
-                                        onClick = { shelfMenuExpanded = true },
-                                        label = { Text("To: ${quickAddShelf.displayName}") },
-                                        trailingIcon = {
-                                            Icon(
-                                                Icons.Filled.ArrowDropDown,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        },
+                                item(key = "no_remote_matches") {
+                                    Text(
+                                        text = "No online catalog matches found for \"$trimmedQuery\".",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                    DropdownMenu(
-                                        expanded = shelfMenuExpanded,
-                                        onDismissRequest = { shelfMenuExpanded = false },
-                                    ) {
-                                        BookShelf.entries.forEach { option ->
-                                            DropdownMenuItem(
-                                                text = { Text(option.displayName) },
-                                                onClick = {
-                                                    quickAddShelf = option
-                                                    shelfMenuExpanded = false
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
-                                Box {
-                                    AssistChip(
-                                        onClick = { formatMenuExpanded = true },
-                                        label = { Text(quickAddFormat.displayName) },
-                                        trailingIcon = {
-                                            Icon(
-                                                Icons.Filled.ArrowDropDown,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        },
-                                    )
-                                    DropdownMenu(
-                                        expanded = formatMenuExpanded,
-                                        onDismissRequest = { formatMenuExpanded = false },
-                                    ) {
-                                        BookFormat.entries.forEach { option ->
-                                            DropdownMenuItem(
-                                                text = { Text(option.displayName) },
-                                                onClick = {
-                                                    quickAddFormat = option
-                                                    formatMenuExpanded = false
-                                                },
-                                            )
-                                        }
-                                    }
                                 }
                             }
                         }
-                    }
 
-                    if (trimmedQuery.length < 2 &&
-                        state.inlineSearchedQuery != trimmedQuery &&
-                        !state.isSearchingInlineRemote
-                    ) {
-                        item(key = "short_query_hint") {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                        item(key = "manual_add_book") {
+                            OutlinedButton(
+                                onClick = { onOpenAddManual(trimmedQuery, quickAddShelf, quickAddFormat) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
                             ) {
+                                Icon(Icons.Filled.Add, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
                                 Text(
-                                    text = "Type at least 2 characters to search online catalog.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(onClick = viewModel::triggerInlineRemoteSearchNow) {
-                                    Text("Search")
-                                }
-                            }
-                        }
-                    } else if (state.isSearchingInlineRemote && state.inlineRemoteResults.isEmpty()) {
-                        item(key = "remote_loading") {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.padding(vertical = 8.dp),
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                )
-                                Text(
-                                    text = "Searching catalog for \"$trimmedQuery\"…",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    text = "Add \"$trimmedQuery\" manually",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                        }
-                    } else if (state.inlineRemoteError != null) {
-                        item(key = "remote_error") {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = state.inlineRemoteError.orEmpty(),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(onClick = viewModel::triggerInlineRemoteSearchNow) {
-                                    Text("Retry")
-                                }
-                            }
-                        }
-                    } else {
-                        itemsIndexed(
-                            items = state.inlineRemoteResults,
-                            key = { idx, r ->
-                                "remote_book_${idx}_${r.hardcoverId ?: r.isbn13 ?: r.openLibraryKey ?: r.title}"
-                            },
-                        ) { _, result ->
-                            val existingBook = LibrarySearchMatcher.findMatchingBook(result, state.allBooks)
-                            RemoteBookResultCard(
-                                result = result,
-                                existingBook = existingBook,
-                                onAdd = { viewModel.addFromSearch(result, quickAddShelf, quickAddFormat) },
-                                onOpenExisting = { book -> selectedBook = book },
-                            )
-                        }
-                        if (!state.isSearchingInlineRemote &&
-                            state.inlineRemoteError == null &&
-                            state.inlineSearchedQuery == trimmedQuery &&
-                            state.inlineRemoteResults.isEmpty()
-                        ) {
-                            item(key = "no_remote_matches") {
-                                Text(
-                                    text = "No online catalog matches found for \"$trimmedQuery\".",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-
-                    item(key = "manual_add_book") {
-                        OutlinedButton(
-                            onClick = { onOpenAddManual(trimmedQuery, quickAddShelf, quickAddFormat) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp),
-                        ) {
-                            Icon(Icons.Filled.Add, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "Add \"$trimmedQuery\" manually",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
                         }
                     }
                 }
@@ -597,6 +664,75 @@ fun BooksScreen(
                 selectedBook = null
             },
         )
+    }
+}
+
+@Composable
+private fun CompactBookRow(
+    book: BookEntity,
+    onClick: () -> Unit,
+) {
+    ElevatedCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(12.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(34.dp)
+                    .height(50.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (!book.coverUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = book.coverUrl,
+                        contentDescription = book.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.Book,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = book.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (book.author.isNotBlank()) {
+                    Text(
+                        text = book.author,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            SmallBadge(
+                text = book.shelf.displayName,
+                container = MaterialTheme.colorScheme.primaryContainer,
+                content = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+        }
     }
 }
 
