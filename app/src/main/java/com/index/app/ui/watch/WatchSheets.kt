@@ -16,6 +16,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -45,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +58,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
@@ -72,17 +76,26 @@ fun AddWatchSheet(
     viewModel: WatchViewModel,
     mediaType: MediaType,
     hasTmdbKey: Boolean,
+    initialQuery: String = "",
+    startInManualTab: Boolean = false,
+    initialShelf: WatchShelf = WatchShelf.WATCHLIST,
     onDismiss: () -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded))
-    var tabIndex by remember { mutableIntStateOf(if (hasTmdbKey) 0 else 1) }
-    var searchQuery by remember { mutableStateOf("") }
-    var shelf by remember { mutableStateOf(WatchShelf.WATCHLIST) }
+    var tabIndex by remember { mutableIntStateOf(if (startInManualTab || !hasTmdbKey) 1 else 0) }
+    var searchQuery by remember { mutableStateOf(initialQuery) }
+    var shelf by remember { mutableStateOf(initialShelf) }
 
-    var title by remember { mutableStateOf("") }
+    var title by remember { mutableStateOf(initialQuery) }
     var year by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
+
+    LaunchedEffect(initialQuery, startInManualTab, hasTmdbKey) {
+        if (!startInManualTab && hasTmdbKey && initialQuery.isNotBlank()) {
+            viewModel.searchRemote(initialQuery)
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = {
@@ -136,6 +149,14 @@ fun AddWatchSheet(
                         onValueChange = { searchQuery = it },
                         placeholder = { Text("Search TMDB…") },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                if (searchQuery.isNotBlank() && !state.isSearchingRemote) {
+                                    viewModel.searchRemote(searchQuery)
+                                }
+                            },
+                        ),
                         modifier = Modifier.weight(1f),
                     )
                     Button(

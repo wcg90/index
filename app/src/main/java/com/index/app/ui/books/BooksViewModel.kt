@@ -4,17 +4,23 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.index.app.IndexAppContainer
+import com.index.app.data.importer.BookDeduplicator
 import com.index.app.data.local.BookEntity
 import com.index.app.data.preferences.SettingsRepository
 import com.index.app.data.repository.IndexRepository
 import com.index.app.domain.model.BookFormat
 import com.index.app.domain.model.BookSearchResult
 import com.index.app.domain.model.BookShelf
+import com.index.app.domain.model.LibrarySearchMatcher
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -37,6 +43,10 @@ data class BooksUiState(
     val remoteResults: List<BookSearchResult> = emptyList(),
     val isSearchingRemote: Boolean = false,
     val remoteError: String? = null,
+    val inlineRemoteResults: List<BookSearchResult> = emptyList(),
+    val isSearchingInlineRemote: Boolean = false,
+    val inlineRemoteError: String? = null,
+    val inlineSearchedQuery: String = "",
     val checkingLibbyBookId: Long? = null,
     val isBatchCheckingLibby: Boolean = false,
     val statusMessage: String? = null,
@@ -57,9 +67,14 @@ class BooksViewModel(
     private val remoteResults = MutableStateFlow<List<BookSearchResult>>(emptyList())
     private val isSearchingRemote = MutableStateFlow(false)
     private val remoteError = MutableStateFlow<String?>(null)
+    private val inlineRemoteResults = MutableStateFlow<List<BookSearchResult>>(emptyList())
+    private val isSearchingInlineRemote = MutableStateFlow(false)
+    private val inlineRemoteError = MutableStateFlow<String?>(null)
+    private val inlineSearchedQuery = MutableStateFlow("")
     private val checkingLibbyBookId = MutableStateFlow<Long?>(null)
     private val isBatchCheckingLibby = MutableStateFlow(false)
     private val statusMessage = MutableStateFlow<String?>(null)
+    private var inlineSearchJob: Job? = null
 
     private val filterFlow = combine(
         selectedShelf,
@@ -81,20 +96,26 @@ class BooksViewModel(
         RemoteParams(results, searching, err, libbyId, batchPair.first, batchPair.second)
     }
 
+    private val inlineSearchFlow = combine(
+        inlineRemoteResults,
+        isSearchingInlineRemote,
+        inlineRemoteError,
+        inlineSearchedQuery,
+    ) { results, searching, err, searchedQuery ->
+        InlineSearchParams(results, searching, err, searchedQuery)
+    }
+
     val uiState: StateFlow<BooksUiState> = combine(
         repository.observeBooks(),
         settingsRepository.settingsFlow,
         filterFlow,
         remoteFlow,
-    ) { books, settings, filter, remote ->
-        val q = filter.query.trim().lowercase(Locale.ROOT)
+        inlineSearchFlow,
+    ) { books, settings, filter, remote, inline ->
         val filtered = books.filter { book ->
             val shelfMatch = filter.shelf == null || book.shelf == filter.shelf
             val formatMatch = filter.format == null || book.preferredFormat == filter.format
-            val queryMatch = q.isEmpty() ||
-                book.title.lowercase(Locale.ROOT).contains(q) ||
-                book.author.lowercase(Locale.ROOT).contains(q) ||
-                (book.seriesName?.lowercase(Locale.ROOT)?.contains(q) == true)
+            val queryMatch = LibrarySearchMatcher.matchesBookQuery(book, filter.query)
             shelfMatch && formatMatch && queryMatch
         }
         val sorted = when (filter.sort) {
@@ -126,6 +147,10 @@ class BooksViewModel(
             remoteResults = remote.results,
             isSearchingRemote = remote.searching,
             remoteError = remote.err,
+            inlineRemoteResults = inline.results,
+            isSearchingInlineRemote = inline.searching,
+            inlineRemoteError = inline.err,
+            inlineSearchedQuery = inline.searchedQuery,
             checkingLibbyBookId = remote.checkingLibbyBookId,
             isBatchCheckingLibby = remote.isBatchCheckingLibby,
             statusMessage = remote.statusMessage,
@@ -148,6 +173,54 @@ class BooksViewModel(
 
     fun updateSearchQuery(query: String) {
         searchQuery.value = query
+        inlineSearchJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.length < 2) {
+            inlineRemoteResults.value = emptyList()
+            inlineRemoteError.value = null
+            isSearchingInlineRemote.value = false
+            inlineSearchedQuery.value = ""
+        } else {
+            inlineRemoteError.value = null
+            inlineSearchJob = viewModelScope.launch {
+                delay(450L)
+                executeInlineRemoteSearch(trimmed)
+            }
+        }
+    }
+
+    fun triggerInlineRemoteSearchNow() {
+        val trimmed = searchQuery.value.trim()
+        if (trimmed.isEmpty()) return
+        inlineSearchJob?.cancel()
+        inlineSearchJob = viewModelScope.launch {
+            executeInlineRemoteSearch(trimmed)
+        }
+    }
+
+    private suspend fun executeInlineRemoteSearch(trimmedQuery: String) {
+        isSearchingInlineRemote.value = true
+        inlineRemoteError.value = null
+        try {
+            val settings = settingsRepository.getSnapshot()
+            val result = repository.searchBooks(trimmedQuery, settings.hardcoverToken)
+            if (!currentCoroutineContext().isActive || searchQuery.value.trim() != trimmedQuery) return
+            result.fold(
+                onSuccess = { results ->
+                    inlineRemoteResults.value = results
+                    inlineSearchedQuery.value = trimmedQuery
+                },
+                onFailure = { err ->
+                    inlineRemoteResults.value = emptyList()
+                    inlineRemoteError.value = err.message ?: "Search failed"
+                    inlineSearchedQuery.value = trimmedQuery
+                },
+            )
+        } finally {
+            if (searchQuery.value.trim() == trimmedQuery) {
+                isSearchingInlineRemote.value = false
+            }
+        }
     }
 
     fun toggleGroupBySeries() {
@@ -178,10 +251,15 @@ class BooksViewModel(
 
     fun addFromSearch(result: BookSearchResult, shelf: BookShelf, format: BookFormat) {
         viewModelScope.launch {
+            val existing = LibrarySearchMatcher.findMatchingBook(result, repository.getAllBooksSnapshot())
+            if (existing != null) {
+                statusMessage.value = "${existing.title} is already in your library (${existing.shelf.displayName})."
+                return@launch
+            }
             repository.saveBook(
                 BookEntity(
                     title = result.title,
-                    author = result.author,
+                    author = BookDeduplicator.normalizeAuthor(result.author),
                     seriesName = result.seriesName,
                     seriesPosition = result.seriesPosition,
                     isbn13 = result.isbn13,
@@ -197,6 +275,7 @@ class BooksViewModel(
                     finishedAtEpochMs = if (shelf == BookShelf.FINISHED) System.currentTimeMillis() else null,
                 ),
             )
+            statusMessage.value = "Added ${result.title} to ${shelf.displayName}"
         }
     }
 
@@ -244,6 +323,9 @@ class BooksViewModel(
                 book.finishedAtEpochMs
             }
             repository.saveBook(book.copy(finishedAtEpochMs = finishedAt))
+            if (book.id == 0L) {
+                statusMessage.value = "Added ${book.title} to ${book.shelf.displayName}"
+            }
         }
     }
 
@@ -266,6 +348,13 @@ class BooksViewModel(
         val checkingLibbyBookId: Long?,
         val isBatchCheckingLibby: Boolean,
         val statusMessage: String?,
+    )
+
+    private data class InlineSearchParams(
+        val results: List<BookSearchResult>,
+        val searching: Boolean,
+        val err: String?,
+        val searchedQuery: String,
     )
 
     companion object {

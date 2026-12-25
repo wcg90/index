@@ -16,6 +16,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -55,6 +57,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
@@ -72,21 +75,31 @@ import kotlin.math.roundToInt
 @Composable
 fun AddBookSheet(
     viewModel: BooksViewModel,
+    initialQuery: String = "",
+    startInManualTab: Boolean = false,
+    initialShelf: BookShelf = BookShelf.UP_NEXT,
+    initialFormat: BookFormat = BookFormat.KINDLE,
     onDismiss: () -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded))
-    var tabIndex by remember { mutableIntStateOf(0) }
-    var searchQuery by remember { mutableStateOf("") }
-    var shelf by remember { mutableStateOf(BookShelf.UP_NEXT) }
-    var format by remember { mutableStateOf(BookFormat.KINDLE) }
+    var tabIndex by remember { mutableIntStateOf(if (startInManualTab) 1 else 0) }
+    var searchQuery by remember { mutableStateOf(initialQuery) }
+    var shelf by remember { mutableStateOf(initialShelf) }
+    var format by remember { mutableStateOf(initialFormat) }
 
-    var title by remember { mutableStateOf("") }
+    var title by remember { mutableStateOf(initialQuery) }
     var author by remember { mutableStateOf("") }
     var seriesName by remember { mutableStateOf("") }
     var seriesPos by remember { mutableStateOf("") }
     var isbn13 by remember { mutableStateOf("") }
     var pages by remember { mutableStateOf("") }
+
+    LaunchedEffect(initialQuery, startInManualTab) {
+        if (!startInManualTab && initialQuery.isNotBlank()) {
+            viewModel.searchRemote(initialQuery)
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = {
@@ -151,6 +164,14 @@ fun AddBookSheet(
                         onValueChange = { searchQuery = it },
                         placeholder = { Text("Title, author, or ISBN…") },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                if (searchQuery.isNotBlank() && !state.isSearchingRemote) {
+                                    viewModel.searchRemote(searchQuery)
+                                }
+                            },
+                        ),
                         modifier = Modifier.weight(1f),
                     )
                     Button(

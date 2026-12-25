@@ -8,14 +8,19 @@ import com.index.app.data.local.WatchItemEntity
 import com.index.app.data.preferences.SettingsRepository
 import com.index.app.data.preferences.UserSettings
 import com.index.app.data.repository.IndexRepository
+import com.index.app.domain.model.LibrarySearchMatcher
 import com.index.app.domain.model.MediaType
 import com.index.app.domain.model.WatchSearchResult
 import com.index.app.domain.model.WatchShelf
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -46,6 +51,11 @@ data class WatchUiState(
     val remoteResults: List<WatchSearchResult> = emptyList(),
     val isSearchingRemote: Boolean = false,
     val remoteError: String? = null,
+    val inlineRemoteResults: List<WatchSearchResult> = emptyList(),
+    val isSearchingInlineRemote: Boolean = false,
+    val inlineRemoteError: String? = null,
+    val inlineSearchedQuery: String = "",
+    val addingTmdbIds: Set<Int> = emptySet(),
     val isRefreshingMetadata: Boolean = false,
     val statusMessage: String? = null,
 )
@@ -64,8 +74,14 @@ class WatchViewModel(
     private val remoteResults = MutableStateFlow<List<WatchSearchResult>>(emptyList())
     private val isSearchingRemote = MutableStateFlow(false)
     private val remoteError = MutableStateFlow<String?>(null)
+    private val inlineRemoteResults = MutableStateFlow<List<WatchSearchResult>>(emptyList())
+    private val isSearchingInlineRemote = MutableStateFlow(false)
+    private val inlineRemoteError = MutableStateFlow<String?>(null)
+    private val inlineSearchedQuery = MutableStateFlow("")
+    private val addingTmdbIds = MutableStateFlow<Set<Int>>(emptySet())
     private val isRefreshingMetadata = MutableStateFlow(false)
     private val statusMessage = MutableStateFlow<String?>(null)
+    private var inlineSearchJob: Job? = null
 
     private val filterFlow = combine(
         selectedShelf,
@@ -87,12 +103,23 @@ class WatchViewModel(
         RemoteParams(results, searching, err, refreshing, msg)
     }
 
+    private val inlineSearchFlow = combine(
+        inlineRemoteResults,
+        isSearchingInlineRemote,
+        inlineRemoteError,
+        inlineSearchedQuery,
+        addingTmdbIds,
+    ) { results, searching, err, searchedQuery, addingIds ->
+        InlineSearchParams(results, searching, err, searchedQuery, addingIds)
+    }
+
     val uiState: StateFlow<WatchUiState> = combine(
         repository.observeWatchItems(mediaType),
         settingsRepository.settingsFlow,
         filterFlow,
         remoteFlow,
-    ) { items, settings, filter, remote ->
+        inlineSearchFlow,
+    ) { items, settings, filter, remote, inline ->
         val filtered = applyFilters(items, settings, filter)
         val sorted = applySort(filtered, filter.sort)
         WatchUiState(
@@ -106,6 +133,11 @@ class WatchViewModel(
             remoteResults = remote.results,
             isSearchingRemote = remote.searching,
             remoteError = remote.error,
+            inlineRemoteResults = inline.results,
+            isSearchingInlineRemote = inline.searching,
+            inlineRemoteError = inline.error,
+            inlineSearchedQuery = inline.searchedQuery,
+            addingTmdbIds = inline.addingIds,
             isRefreshingMetadata = remote.refreshing,
             statusMessage = remote.statusMessage,
         )
@@ -116,11 +148,10 @@ class WatchViewModel(
         settings: UserSettings,
         filter: FilterParams,
     ): List<WatchItemEntity> {
-        val q = filter.query.trim().lowercase(Locale.ROOT)
         val subscribedIds = settings.selectedStreamingProviderIds
         return items.filter { item ->
             val shelfMatch = filter.shelf == null || item.shelf == filter.shelf
-            val queryMatch = q.isEmpty() || item.title.lowercase(Locale.ROOT).contains(q)
+            val queryMatch = LibrarySearchMatcher.matchesWatchQuery(item, filter.query)
             val providers = IndexRepository.decodeProviders(item.streamingProvidersJson)
             val specialMatch = when (filter.special) {
                 WatchSpecialFilter.ALL -> true
@@ -178,6 +209,62 @@ class WatchViewModel(
 
     fun updateSearchQuery(query: String) {
         searchQuery.value = query
+        inlineSearchJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.length < 2) {
+            inlineRemoteResults.value = emptyList()
+            inlineRemoteError.value = null
+            isSearchingInlineRemote.value = false
+            inlineSearchedQuery.value = ""
+        } else {
+            inlineRemoteError.value = null
+            inlineSearchJob = viewModelScope.launch {
+                delay(450L)
+                executeInlineRemoteSearch(trimmed)
+            }
+        }
+    }
+
+    fun triggerInlineRemoteSearchNow() {
+        val trimmed = searchQuery.value.trim()
+        if (trimmed.isEmpty()) return
+        inlineSearchJob?.cancel()
+        inlineSearchJob = viewModelScope.launch {
+            executeInlineRemoteSearch(trimmed)
+        }
+    }
+
+    private suspend fun executeInlineRemoteSearch(trimmedQuery: String) {
+        val settings = settingsRepository.getSnapshot()
+        if (!currentCoroutineContext().isActive || searchQuery.value.trim() != trimmedQuery) return
+        if (settings.tmdbApiKey.isBlank()) {
+            inlineRemoteResults.value = emptyList()
+            inlineRemoteError.value = null
+            isSearchingInlineRemote.value = false
+            inlineSearchedQuery.value = trimmedQuery
+            return
+        }
+        isSearchingInlineRemote.value = true
+        inlineRemoteError.value = null
+        try {
+            val result = repository.searchWatchMedia(settings.tmdbApiKey, mediaType, trimmedQuery)
+            if (!currentCoroutineContext().isActive || searchQuery.value.trim() != trimmedQuery) return
+            result.fold(
+                onSuccess = { results ->
+                    inlineRemoteResults.value = results
+                    inlineSearchedQuery.value = trimmedQuery
+                },
+                onFailure = { err ->
+                    inlineRemoteResults.value = emptyList()
+                    inlineRemoteError.value = err.message ?: "TMDB search failed"
+                    inlineSearchedQuery.value = trimmedQuery
+                },
+            )
+        } finally {
+            if (searchQuery.value.trim() == trimmedQuery) {
+                isSearchingInlineRemote.value = false
+            }
+        }
     }
 
     fun clearStatusMessage() {
@@ -207,17 +294,29 @@ class WatchViewModel(
     }
 
     fun addFromTmdb(result: WatchSearchResult, shelf: WatchShelf) {
+        if (result.tmdbId in addingTmdbIds.value) return
         viewModelScope.launch {
-            val settings = settingsRepository.getSnapshot()
-            repository.addWatchItemFromTmdb(
-                result = result,
-                tmdbApiKey = settings.tmdbApiKey,
-                omdbApiKey = settings.omdbApiKey,
-                shelf = shelf,
-            ).fold(
-                onSuccess = { statusMessage.value = "Added ${it.title}" },
-                onFailure = { statusMessage.value = "Failed to add: ${it.message}" },
-            )
+            addingTmdbIds.value = addingTmdbIds.value + result.tmdbId
+            try {
+                val settings = settingsRepository.getSnapshot()
+                repository.addWatchItemFromTmdbWithStatus(
+                    result = result,
+                    tmdbApiKey = settings.tmdbApiKey,
+                    omdbApiKey = settings.omdbApiKey,
+                    shelf = shelf,
+                ).fold(
+                    onSuccess = { (item, isNew) ->
+                        statusMessage.value = if (isNew) {
+                            "Added ${item.title} to ${shelf.displayName}"
+                        } else {
+                            "${item.title} is already in your library (${item.shelf.displayName})."
+                        }
+                    },
+                    onFailure = { statusMessage.value = "Failed to add: ${it.message}" },
+                )
+            } finally {
+                addingTmdbIds.value = addingTmdbIds.value - result.tmdbId
+            }
         }
     }
 
@@ -229,6 +328,9 @@ class WatchViewModel(
                 item.watchedAtEpochMs
             }
             repository.saveWatchItem(item.copy(watchedAtEpochMs = watchedAt))
+            if (item.id == 0L) {
+                statusMessage.value = "Added ${item.title} to ${item.shelf.displayName}"
+            }
         }
     }
 
@@ -316,6 +418,14 @@ class WatchViewModel(
         val error: String?,
         val refreshing: Boolean,
         val statusMessage: String?,
+    )
+
+    private data class InlineSearchParams(
+        val results: List<WatchSearchResult>,
+        val searching: Boolean,
+        val error: String?,
+        val searchedQuery: String,
+        val addingIds: Set<Int>,
     )
 
     companion object {

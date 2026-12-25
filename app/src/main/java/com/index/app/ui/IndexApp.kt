@@ -39,7 +39,10 @@ import androidx.navigation.compose.rememberNavController
 import com.index.app.IndexAppContainer
 import com.index.app.data.importer.ParsedSharePayload
 import com.index.app.data.preferences.UserSettings
+import com.index.app.domain.model.BookFormat
+import com.index.app.domain.model.BookShelf
 import com.index.app.domain.model.MediaType
+import com.index.app.domain.model.WatchShelf
 import com.index.app.ui.books.AddBookSheet
 import com.index.app.ui.books.BooksScreen
 import com.index.app.ui.books.BooksViewModel
@@ -52,6 +55,20 @@ import com.index.app.ui.watch.AddWatchSheet
 import com.index.app.ui.watch.GoogleTvBulkImportSheet
 import com.index.app.ui.watch.WatchScreen
 import com.index.app.ui.watch.WatchViewModel
+
+private data class AddBookRequest(
+    val initialQuery: String = "",
+    val startInManualTab: Boolean = false,
+    val initialShelf: BookShelf = BookShelf.UP_NEXT,
+    val initialFormat: BookFormat = BookFormat.KINDLE,
+)
+
+private data class AddWatchRequest(
+    val mediaType: MediaType,
+    val initialQuery: String = "",
+    val startInManualTab: Boolean = false,
+    val initialShelf: WatchShelf = WatchShelf.WATCHLIST,
+)
 
 private enum class IndexTab(
     val route: String,
@@ -109,9 +126,8 @@ fun IndexApp(
         )
         val settingsVm: SettingsViewModel = viewModel(factory = SettingsViewModel.factory(container))
 
-        var showAddBookSheet by remember { mutableStateOf(false) }
-        var showAddMovieSheet by remember { mutableStateOf(false) }
-        var showAddTvSheet by remember { mutableStateOf(false) }
+        var addBookRequest by remember { mutableStateOf<AddBookRequest?>(null) }
+        var addWatchRequest by remember { mutableStateOf<AddWatchRequest?>(null) }
         var showGoogleTvBulkSheet by remember { mutableStateOf(false) }
         var showAskGeminiSheet by remember { mutableStateOf(false) }
 
@@ -134,9 +150,30 @@ fun IndexApp(
                                 IconButton(
                                     onClick = {
                                         when (activeTab) {
-                                            IndexTab.BOOKS -> showAddBookSheet = true
-                                            IndexTab.MOVIES -> showAddMovieSheet = true
-                                            IndexTab.TV -> showAddTvSheet = true
+                                            IndexTab.BOOKS -> {
+                                                val s = booksVm.uiState.value
+                                                addBookRequest = AddBookRequest(
+                                                    initialQuery = s.searchQuery.trim(),
+                                                    initialShelf = s.selectedShelf ?: BookShelf.UP_NEXT,
+                                                    initialFormat = s.selectedFormat ?: BookFormat.KINDLE,
+                                                )
+                                            }
+                                            IndexTab.MOVIES -> {
+                                                val s = moviesVm.uiState.value
+                                                addWatchRequest = AddWatchRequest(
+                                                    mediaType = MediaType.MOVIE,
+                                                    initialQuery = s.searchQuery.trim(),
+                                                    initialShelf = s.selectedShelf ?: WatchShelf.WATCHLIST,
+                                                )
+                                            }
+                                            IndexTab.TV -> {
+                                                val s = tvVm.uiState.value
+                                                addWatchRequest = AddWatchRequest(
+                                                    mediaType = MediaType.TV,
+                                                    initialQuery = s.searchQuery.trim(),
+                                                    initialShelf = s.selectedShelf ?: WatchShelf.WATCHLIST,
+                                                )
+                                            }
                                             else -> Unit
                                         }
                                     },
@@ -191,7 +228,22 @@ fun IndexApp(
                 composable(IndexTab.BOOKS.route) {
                     BooksScreen(
                         viewModel = booksVm,
-                        onOpenAdd = { showAddBookSheet = true },
+                        onOpenAdd = {
+                            val s = booksVm.uiState.value
+                            addBookRequest = AddBookRequest(
+                                initialQuery = s.searchQuery.trim(),
+                                initialShelf = s.selectedShelf ?: BookShelf.UP_NEXT,
+                                initialFormat = s.selectedFormat ?: BookFormat.KINDLE,
+                            )
+                        },
+                        onOpenAddManual = { title, shelf, format ->
+                            addBookRequest = AddBookRequest(
+                                initialQuery = title,
+                                startInManualTab = true,
+                                initialShelf = shelf,
+                                initialFormat = format,
+                            )
+                        },
                     )
                 }
                 composable(IndexTab.MOVIES.route) {
@@ -199,7 +251,22 @@ fun IndexApp(
                         viewModel = moviesVm,
                         mediaType = MediaType.MOVIE,
                         settings = settings,
-                        onOpenAdd = { showAddMovieSheet = true },
+                        onOpenAdd = {
+                            val s = moviesVm.uiState.value
+                            addWatchRequest = AddWatchRequest(
+                                mediaType = MediaType.MOVIE,
+                                initialQuery = s.searchQuery.trim(),
+                                initialShelf = s.selectedShelf ?: WatchShelf.WATCHLIST,
+                            )
+                        },
+                        onOpenAddManual = { title, shelf ->
+                            addWatchRequest = AddWatchRequest(
+                                mediaType = MediaType.MOVIE,
+                                initialQuery = title,
+                                startInManualTab = true,
+                                initialShelf = shelf,
+                            )
+                        },
                         onOpenBulkImport = { showGoogleTvBulkSheet = true },
                         onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
                     )
@@ -209,7 +276,22 @@ fun IndexApp(
                         viewModel = tvVm,
                         mediaType = MediaType.TV,
                         settings = settings,
-                        onOpenAdd = { showAddTvSheet = true },
+                        onOpenAdd = {
+                            val s = tvVm.uiState.value
+                            addWatchRequest = AddWatchRequest(
+                                mediaType = MediaType.TV,
+                                initialQuery = s.searchQuery.trim(),
+                                initialShelf = s.selectedShelf ?: WatchShelf.WATCHLIST,
+                            )
+                        },
+                        onOpenAddManual = { title, shelf ->
+                            addWatchRequest = AddWatchRequest(
+                                mediaType = MediaType.TV,
+                                initialQuery = title,
+                                startInManualTab = true,
+                                initialShelf = shelf,
+                            )
+                        },
                         onOpenBulkImport = { showGoogleTvBulkSheet = true },
                         onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
                     )
@@ -229,23 +311,25 @@ fun IndexApp(
             }
         }
 
-        if (showAddBookSheet) {
-            AddBookSheet(viewModel = booksVm, onDismiss = { showAddBookSheet = false })
-        }
-        if (showAddMovieSheet) {
-            AddWatchSheet(
-                viewModel = moviesVm,
-                mediaType = MediaType.MOVIE,
-                hasTmdbKey = settings.tmdbApiKey.isNotBlank(),
-                onDismiss = { showAddMovieSheet = false },
+        addBookRequest?.let { req ->
+            AddBookSheet(
+                viewModel = booksVm,
+                initialQuery = req.initialQuery,
+                startInManualTab = req.startInManualTab,
+                initialShelf = req.initialShelf,
+                initialFormat = req.initialFormat,
+                onDismiss = { addBookRequest = null },
             )
         }
-        if (showAddTvSheet) {
+        addWatchRequest?.let { req ->
             AddWatchSheet(
-                viewModel = tvVm,
-                mediaType = MediaType.TV,
+                viewModel = if (req.mediaType == MediaType.MOVIE) moviesVm else tvVm,
+                mediaType = req.mediaType,
                 hasTmdbKey = settings.tmdbApiKey.isNotBlank(),
-                onDismiss = { showAddTvSheet = false },
+                initialQuery = req.initialQuery,
+                startInManualTab = req.startInManualTab,
+                initialShelf = req.initialShelf,
+                onDismiss = { addWatchRequest = null },
             )
         }
         if (showGoogleTvBulkSheet) {
