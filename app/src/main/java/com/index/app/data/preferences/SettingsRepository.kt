@@ -37,6 +37,7 @@ data class UserSettings(
     val lastRadarSyncAt: Long? = null,
     val lastLetterboxdSyncAt: Long? = null,
     val useDynamicColor: Boolean = true,
+    val useGridView: Boolean = false,
     val yearlyBookGoal: Int = 0,
     val yearlyMovieGoal: Int = 0,
     val yearlyTvGoal: Int = 0,
@@ -72,6 +73,7 @@ class SettingsRepository(
         val LAST_RADAR_SYNC_AT = longPreferencesKey("last_radar_sync_at")
         val LAST_LETTERBOXD_SYNC_AT = longPreferencesKey("last_letterboxd_sync_at")
         val USE_DYNAMIC_COLOR = booleanPreferencesKey("use_dynamic_color")
+        val USE_GRID_VIEW = booleanPreferencesKey("use_grid_view")
         val YEARLY_BOOK_GOAL = intPreferencesKey("yearly_book_goal")
         val YEARLY_MOVIE_GOAL = intPreferencesKey("yearly_movie_goal")
         val YEARLY_TV_GOAL = intPreferencesKey("yearly_tv_goal")
@@ -129,6 +131,7 @@ class SettingsRepository(
             lastRadarSyncAt = prefs[Keys.LAST_RADAR_SYNC_AT],
             lastLetterboxdSyncAt = prefs[Keys.LAST_LETTERBOXD_SYNC_AT],
             useDynamicColor = prefs[Keys.USE_DYNAMIC_COLOR] ?: true,
+            useGridView = prefs[Keys.USE_GRID_VIEW] ?: false,
             yearlyBookGoal = (prefs[Keys.YEARLY_BOOK_GOAL] ?: 0).coerceAtLeast(0),
             yearlyMovieGoal = (prefs[Keys.YEARLY_MOVIE_GOAL] ?: 0).coerceAtLeast(0),
             yearlyTvGoal = (prefs[Keys.YEARLY_TV_GOAL] ?: 0).coerceAtLeast(0),
@@ -295,6 +298,10 @@ class SettingsRepository(
 
     suspend fun setUseDynamicColor(enabled: Boolean) {
         context.indexDataStore.edit { it[Keys.USE_DYNAMIC_COLOR] = enabled }
+    }
+
+    suspend fun setUseGridView(enabled: Boolean) {
+        context.indexDataStore.edit { it[Keys.USE_GRID_VIEW] = enabled }
     }
 
     suspend fun setAutoBackupEnabled(enabled: Boolean) {

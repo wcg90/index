@@ -25,9 +25,12 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.LocalLibrary
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -35,6 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.SheetValue
@@ -45,6 +49,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -70,6 +75,9 @@ import com.index.app.domain.model.BookShelf
 import com.index.app.domain.model.ConfiguredLibbyLibrary
 import com.index.app.domain.model.LibraryAvailability
 import com.index.app.ui.watch.openExternalUrl
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -109,6 +117,7 @@ fun AddBookSheet(
             onDismiss()
         },
         sheetState = sheetState,
+        sheetMaxWidth = 640.dp,
     ) {
         Column(
             modifier = Modifier
@@ -342,11 +351,21 @@ fun BookDetailSheet(
     var seriesPos by remember(book.id) { mutableStateOf(book.seriesPosition?.toString().orEmpty()) }
     var isbn13 by remember(book.id) { mutableStateOf(book.isbn13.orEmpty()) }
     var pages by remember(book.id) { mutableStateOf(book.pageCount?.toString().orEmpty()) }
+    var currentPage by remember(book.id) { mutableStateOf(book.currentPage?.toString().orEmpty()) }
     var shelf by remember(book.id) { mutableStateOf(book.shelf) }
     var format by remember(book.id) { mutableStateOf(book.preferredFormat) }
     val sliderState = remember(book.id) {
         SliderState((book.personalRating ?: 0.0).toFloat(), 9, 0f..5f)
     }
+    var tagsText by remember(book.id) {
+        mutableStateOf(IndexRepository.decodeStringList(book.tagsJson).joinToString(", "))
+    }
+    var synopsis by remember(book.id) { mutableStateOf(book.synopsis.orEmpty()) }
+    var startedAtEpochMs by remember(book.id) { mutableStateOf(book.startedAtEpochMs) }
+    var finishedAtEpochMs by remember(book.id) { mutableStateOf(book.finishedAtEpochMs) }
+    var showStartedPicker by remember(book.id) { mutableStateOf(false) }
+    var showFinishedPicker by remember(book.id) { mutableStateOf(false) }
+    var showDeleteConfirm by remember(book.id) { mutableStateOf(false) }
     var notes by remember(book.id) { mutableStateOf(book.notes.orEmpty()) }
 
     val availabilityMap = remember(
@@ -361,6 +380,7 @@ fun BookDetailSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        sheetMaxWidth = 640.dp,
     ) {
         Column(
             modifier = Modifier
@@ -376,7 +396,7 @@ fun BookDetailSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("Edit Book", style = MaterialTheme.typography.titleLarge)
-                IconButton(onClick = { onDelete(book) }) {
+                IconButton(onClick = { showDeleteConfirm = true }) {
                     Icon(
                         imageVector = Icons.Filled.Delete,
                         contentDescription = "Delete",
@@ -525,6 +545,49 @@ fun BookDetailSheet(
                 )
             }
 
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = currentPage,
+                    onValueChange = { currentPage = it },
+                    label = { Text("Current Page") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = tagsText,
+                    onValueChange = { tagsText = it },
+                    label = { Text("Tags (comma)") },
+                    singleLine = true,
+                    modifier = Modifier.weight(2f),
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = { showStartedPicker = true },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Started: ${formatEpochDate(startedAtEpochMs) ?: "Set"}")
+                }
+                OutlinedButton(
+                    onClick = { showFinishedPicker = true },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Finished: ${formatEpochDate(finishedAtEpochMs) ?: "Set"}")
+                }
+            }
+
+            OutlinedTextField(
+                value = synopsis,
+                onValueChange = { synopsis = it },
+                label = { Text("Synopsis") },
+                minLines = 2,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
             OutlinedTextField(
                 value = notes,
                 onValueChange = { notes = it },
@@ -550,9 +613,14 @@ fun BookDetailSheet(
                                 seriesPosition = seriesPos.toDoubleOrNull(),
                                 isbn13 = isbn13.trim().takeIf { it.isNotEmpty() },
                                 pageCount = pages.toIntOrNull(),
+                                currentPage = currentPage.toIntOrNull(),
                                 shelf = shelf,
                                 preferredFormat = format,
                                 personalRating = ratingVal,
+                                startedAtEpochMs = startedAtEpochMs,
+                                finishedAtEpochMs = finishedAtEpochMs,
+                                synopsis = synopsis.trim().takeIf { it.isNotEmpty() },
+                                tagsJson = IndexRepository.encodeStringList(tagsText.split(',')),
                                 notes = notes.trim().takeIf { it.isNotEmpty() },
                             ),
                         )
@@ -564,6 +632,93 @@ fun BookDetailSheet(
             }
         }
     }
+
+    if (showStartedPicker) {
+        val pickerState = rememberDatePickerState(initialSelectedDateMillis = toUtcPickerMillis(startedAtEpochMs))
+        DatePickerDialog(
+            onDismissRequest = { showStartedPicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        startedAtEpochMs = fromUtcPickerMillis(pickerState.selectedDateMillis)
+                        showStartedPicker = false
+                    },
+                ) { Text("Set") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(
+                        onClick = {
+                            startedAtEpochMs = null
+                            showStartedPicker = false
+                        },
+                    ) { Text("Clear") }
+                    TextButton(onClick = { showStartedPicker = false }) { Text("Cancel") }
+                }
+            },
+        ) {
+            DatePicker(state = pickerState)
+        }
+    }
+
+    if (showFinishedPicker) {
+        val pickerState = rememberDatePickerState(initialSelectedDateMillis = toUtcPickerMillis(finishedAtEpochMs))
+        DatePickerDialog(
+            onDismissRequest = { showFinishedPicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        finishedAtEpochMs = fromUtcPickerMillis(pickerState.selectedDateMillis)
+                        showFinishedPicker = false
+                    },
+                ) { Text("Set") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(
+                        onClick = {
+                            finishedAtEpochMs = null
+                            showFinishedPicker = false
+                        },
+                    ) { Text("Clear") }
+                    TextButton(onClick = { showFinishedPicker = false }) { Text("Cancel") }
+                }
+            },
+        ) {
+            DatePicker(state = pickerState)
+        }
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("Delete book?") },
+            text = { Text("Remove \"${book.title}\" from your library? You can undo right after deleting.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDelete(book)
+                    },
+                ) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+internal fun toUtcPickerMillis(localEpochMs: Long?): Long? {
+    if (localEpochMs == null || localEpochMs <= 0L) return null
+    val localDate = Instant.ofEpochMilli(localEpochMs).atZone(ZoneId.systemDefault()).toLocalDate()
+    return localDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+}
+
+internal fun fromUtcPickerMillis(utcMillis: Long?): Long? {
+    if (utcMillis == null) return null
+    val localDate = Instant.ofEpochMilli(utcMillis).atZone(ZoneOffset.UTC).toLocalDate()
+    return localDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
 }
 
 @Composable

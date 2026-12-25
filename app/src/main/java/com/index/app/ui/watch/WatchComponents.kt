@@ -24,16 +24,25 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,6 +57,8 @@ import com.index.app.data.importer.LetterboxdLinks
 import com.index.app.data.local.WatchItemEntity
 import com.index.app.data.repository.IndexRepository
 import com.index.app.domain.model.MediaType
+import com.index.app.domain.model.TvProgressHelper
+import com.index.app.domain.model.WatchShelf
 import java.util.Locale
 
 fun openExternalUrl(context: Context, url: String) {
@@ -61,14 +72,26 @@ fun openExternalUrl(context: Context, url: String) {
 fun WatchCard(
     item: WatchItemEntity,
     subscribedProviderIds: Set<Int>,
+    isSelected: Boolean = false,
     onClick: () -> Unit,
     onToggleGoogleTv: () -> Unit,
     onIncrementEpisode: () -> Unit,
+    onQuickMoveShelf: ((WatchShelf) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val providers = IndexRepository.decodeProviders(item.streamingProvidersJson)
     val matchingProviders = providers.filter { it.providerId in subscribedProviderIds }
     val displayProviders = if (matchingProviders.isNotEmpty()) matchingProviders else providers.take(2)
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    val seasonCounts = remember(item.seasonEpisodeCountsJson) {
+        IndexRepository.decodeIntMap(item.seasonEpisodeCountsJson)
+    }
+    val tvProgress = remember(item.currentSeason, item.currentEpisode, seasonCounts, item.shelf) {
+        if (item.mediaType == MediaType.TV && item.shelf == WatchShelf.WATCHING) {
+            TvProgressHelper.calculateProgress(item.currentSeason, item.currentEpisode, seasonCounts)
+        } else null
+    }
 
     ElevatedCard(
         modifier = Modifier
@@ -86,7 +109,10 @@ fun WatchCard(
                         .width(64.dp)
                         .height(96.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                        .background(
+                            if (isSelected) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surfaceVariant,
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (!item.posterUrl.isNullOrBlank()) {
@@ -108,12 +134,48 @@ fun WatchCard(
                 Spacer(Modifier.width(12.dp))
 
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = item.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Text(
+                            text = item.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (onQuickMoveShelf != null) {
+                            Box {
+                                IconButton(
+                                    onClick = { menuExpanded = true },
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.MoreVert,
+                                        contentDescription = "Move shelf",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = menuExpanded,
+                                    onDismissRequest = { menuExpanded = false },
+                                ) {
+                                    WatchShelf.entries.forEach { shelf ->
+                                        DropdownMenuItem(
+                                            text = { Text("Move to ${shelf.displayName}") },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onQuickMoveShelf(shelf)
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     val metaLine = buildList {
                         item.releaseYear?.let { add(it.toString()) }
                         if (item.mediaType == MediaType.MOVIE) {
@@ -202,9 +264,17 @@ fun WatchCard(
                 }
             }
 
+            if (tvProgress != null) {
+                Spacer(Modifier.height(8.dp))
+                LinearProgressIndicator(
+                    progress = { tvProgress.fraction.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
             Spacer(Modifier.height(8.dp))
 
-            // Quick action row: Google TV shortcut, onGoogleTv badge/toggle, Letterboxd (Movies only), +1 Ep (TV only)
+            // Quick action row
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

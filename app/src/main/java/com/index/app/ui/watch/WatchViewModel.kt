@@ -39,16 +39,20 @@ enum class WatchSort(val displayName: String) {
     RT_SCORE("RT %"),
     IMDB_SCORE("IMDb"),
     RELEASE_YEAR("Year"),
+    WATCHED_DATE("Watched"),
 }
 
 data class WatchUiState(
     val allItems: List<WatchItemEntity> = emptyList(),
     val filteredItems: List<WatchItemEntity> = emptyList(),
     val selectedShelf: WatchShelf? = null,
+    val selectedTag: String? = null,
+    val allTags: List<String> = emptyList(),
     val specialFilter: WatchSpecialFilter = WatchSpecialFilter.ALL,
     val selectedProviderId: Int? = null,
     val selectedSort: WatchSort = WatchSort.RECENTLY_ADDED,
     val searchQuery: String = "",
+    val useGridView: Boolean = false,
     val remoteResults: List<WatchSearchResult> = emptyList(),
     val isSearchingRemote: Boolean = false,
     val remoteError: String? = null,
@@ -59,6 +63,7 @@ data class WatchUiState(
     val addingTmdbIds: Set<Int> = emptySet(),
     val isRefreshingMetadata: Boolean = false,
     val statusMessage: String? = null,
+    val canUndoDelete: Boolean = false,
 )
 
 class WatchViewModel(
@@ -68,6 +73,7 @@ class WatchViewModel(
 ) : ViewModel() {
 
     private val selectedShelf = MutableStateFlow<WatchShelf?>(null)
+    private val selectedTag = MutableStateFlow<String?>(null)
     private val specialFilter = MutableStateFlow(WatchSpecialFilter.ALL)
     private val selectedProviderId = MutableStateFlow<Int?>(null)
     private val selectedSort = MutableStateFlow(WatchSort.RECENTLY_ADDED)
@@ -82,6 +88,8 @@ class WatchViewModel(
     private val addingTmdbIds = MutableStateFlow<Set<Int>>(emptySet())
     private val isRefreshingMetadata = MutableStateFlow(false)
     private val statusMessage = MutableStateFlow<String?>(null)
+    private val canUndoDelete = MutableStateFlow(false)
+    private var lastDeletedItem: WatchItemEntity? = null
     private var inlineSearchJob: Job? = null
 
     private val filterFlow = combine(
@@ -89,9 +97,9 @@ class WatchViewModel(
         specialFilter,
         selectedProviderId,
         selectedSort,
-        searchQuery,
-    ) { shelf, special, providerId, sort, query ->
-        FilterParams(shelf, special, providerId, sort, query)
+        combine(searchQuery, selectedTag) { q, t -> q to t },
+    ) { shelf, special, providerId, sort, qtPair ->
+        FilterParams(shelf, special, providerId, sort, qtPair.first, qtPair.second)
     }
 
     private val remoteFlow = combine(
@@ -99,9 +107,9 @@ class WatchViewModel(
         isSearchingRemote,
         remoteError,
         isRefreshingMetadata,
-        statusMessage,
-    ) { results, searching, err, refreshing, msg ->
-        RemoteParams(results, searching, err, refreshing, msg)
+        combine(statusMessage, canUndoDelete) { m, u -> m to u },
+    ) { results, searching, err, refreshing, muPair ->
+        RemoteParams(results, searching, err, refreshing, muPair.first, muPair.second)
     }
 
     private val inlineSearchFlow = combine(
@@ -121,16 +129,23 @@ class WatchViewModel(
         remoteFlow,
         inlineSearchFlow,
     ) { items, settings, filter, remote, inline ->
+        val allTags = items
+            .flatMap { IndexRepository.decodeStringList(it.tagsJson) }
+            .distinctBy { it.lowercase(Locale.ROOT) }
+            .sortedBy { it.lowercase(Locale.ROOT) }
         val filtered = applyFilters(items, settings, filter)
         val sorted = applySort(filtered, filter.sort)
         WatchUiState(
             allItems = items,
             filteredItems = sorted,
             selectedShelf = filter.shelf,
+            selectedTag = filter.tag,
+            allTags = allTags,
             specialFilter = filter.special,
             selectedProviderId = filter.providerId,
             selectedSort = filter.sort,
             searchQuery = filter.query,
+            useGridView = settings.useGridView,
             remoteResults = remote.results,
             isSearchingRemote = remote.searching,
             remoteError = remote.error,
@@ -141,6 +156,7 @@ class WatchViewModel(
             addingTmdbIds = inline.addingIds,
             isRefreshingMetadata = remote.refreshing,
             statusMessage = remote.statusMessage,
+            canUndoDelete = remote.canUndoDelete,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), WatchUiState())
 
@@ -153,6 +169,8 @@ class WatchViewModel(
         return items.filter { item ->
             val shelfMatch = filter.shelf == null || item.shelf == filter.shelf
             val queryMatch = LibrarySearchMatcher.matchesWatchQuery(item, filter.query)
+            val tagMatch = filter.tag == null || IndexRepository.decodeStringList(item.tagsJson)
+                .any { it.equals(filter.tag, ignoreCase = true) }
             val providers = IndexRepository.decodeProviders(item.streamingProvidersJson)
             val specialMatch = when (filter.special) {
                 WatchSpecialFilter.ALL -> true
@@ -161,7 +179,7 @@ class WatchViewModel(
                 WatchSpecialFilter.ON_GOOGLE_TV -> item.onGoogleTv
             }
             val providerMatch = filter.providerId == null || providers.any { it.providerId == filter.providerId }
-            shelfMatch && queryMatch && specialMatch && providerMatch
+            shelfMatch && queryMatch && tagMatch && specialMatch && providerMatch
         }
     }
 
@@ -184,10 +202,25 @@ class WatchViewModel(
             compareByDescending<WatchItemEntity> { it.releaseYear ?: -1 }
                 .thenBy { it.title.lowercase(Locale.ROOT) },
         )
+        WatchSort.WATCHED_DATE -> items.sortedWith(
+            compareByDescending<WatchItemEntity> { it.watchedAtEpochMs ?: -1L }
+                .thenBy { it.title.lowercase(Locale.ROOT) },
+        )
     }
 
     fun selectShelf(shelf: WatchShelf?) {
         selectedShelf.value = shelf
+    }
+
+    fun selectTag(tag: String?) {
+        selectedTag.value = tag
+    }
+
+    fun toggleGridView() {
+        viewModelScope.launch {
+            val current = settingsRepository.getSnapshot().useGridView
+            settingsRepository.setUseGridView(!current)
+        }
     }
 
     fun selectSpecialFilter(filter: WatchSpecialFilter) {
@@ -271,6 +304,7 @@ class WatchViewModel(
 
     fun clearStatusMessage() {
         statusMessage.value = null
+        canUndoDelete.value = false
     }
 
     fun searchRemote(query: String) {
@@ -337,7 +371,32 @@ class WatchViewModel(
     }
 
     fun deleteItem(item: WatchItemEntity) {
-        viewModelScope.launch { repository.deleteWatchItem(item) }
+        viewModelScope.launch {
+            lastDeletedItem = item
+            repository.deleteWatchItem(item)
+            canUndoDelete.value = true
+            statusMessage.value = "Deleted ${item.title}"
+        }
+    }
+
+    fun undoDeleteItem() {
+        val toRestore = lastDeletedItem ?: return
+        lastDeletedItem = null
+        canUndoDelete.value = false
+        viewModelScope.launch {
+            repository.saveWatchItem(toRestore.copy(id = 0))
+            statusMessage.value = "Restored ${toRestore.title}"
+        }
+    }
+
+    fun quickMoveShelf(item: WatchItemEntity, shelf: WatchShelf) {
+        val now = System.currentTimeMillis()
+        val updated = item.copy(
+            shelf = shelf,
+            watchedAtEpochMs = if (shelf == WatchShelf.WATCHED) item.watchedAtEpochMs ?: now else item.watchedAtEpochMs,
+        )
+        saveItem(updated)
+        statusMessage.value = "Moved ${item.title} to ${shelf.displayName}"
     }
 
     fun toggleGoogleTv(item: WatchItemEntity) {
@@ -420,6 +479,7 @@ class WatchViewModel(
         val providerId: Int?,
         val sort: WatchSort,
         val query: String,
+        val tag: String?,
     )
 
     private data class RemoteParams(
@@ -428,6 +488,7 @@ class WatchViewModel(
         val error: String?,
         val refreshing: Boolean,
         val statusMessage: String?,
+        val canUndoDelete: Boolean,
     )
 
     private data class InlineSearchParams(

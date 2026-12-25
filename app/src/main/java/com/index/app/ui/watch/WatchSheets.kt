@@ -26,10 +26,13 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -37,6 +40,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.SheetValue
@@ -46,6 +50,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -67,6 +72,9 @@ import com.index.app.data.local.WatchItemEntity
 import com.index.app.data.repository.IndexRepository
 import com.index.app.domain.model.MediaType
 import com.index.app.domain.model.WatchShelf
+import com.index.app.ui.books.formatEpochDate
+import com.index.app.ui.books.fromUtcPickerMillis
+import com.index.app.ui.books.toUtcPickerMillis
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -103,6 +111,7 @@ fun AddWatchSheet(
             onDismiss()
         },
         sheetState = sheetState,
+        sheetMaxWidth = 640.dp,
     ) {
         Column(
             modifier = Modifier
@@ -292,11 +301,19 @@ fun WatchDetailSheet(
     var onGoogleTv by remember(item.id) { mutableStateOf(item.onGoogleTv) }
     var currentSeason by remember(item.id) { mutableStateOf(item.currentSeason?.toString().orEmpty()) }
     var currentEpisode by remember(item.id) { mutableStateOf(item.currentEpisode?.toString().orEmpty()) }
+    var tagsText by remember(item.id) {
+        mutableStateOf(IndexRepository.decodeStringList(item.tagsJson).joinToString(", "))
+    }
+    var overview by remember(item.id) { mutableStateOf(item.overview.orEmpty()) }
+    var watchedAtEpochMs by remember(item.id) { mutableStateOf(item.watchedAtEpochMs) }
+    var showWatchedPicker by remember(item.id) { mutableStateOf(false) }
+    var showDeleteConfirm by remember(item.id) { mutableStateOf(false) }
     var notes by remember(item.id) { mutableStateOf(item.notes.orEmpty()) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        sheetMaxWidth = 640.dp,
     ) {
         Column(
             modifier = Modifier
@@ -325,7 +342,7 @@ fun WatchDetailSheet(
                             }
                         }
                     }
-                    IconButton(onClick = { onDelete(item) }) {
+                    IconButton(onClick = { showDeleteConfirm = true }) {
                         Icon(
                             imageVector = Icons.Filled.Delete,
                             contentDescription = "Delete",
@@ -422,6 +439,29 @@ fun WatchDetailSheet(
                 Text("Saved on Google TV Watchlist", style = MaterialTheme.typography.bodyMedium)
             }
 
+            OutlinedButton(
+                onClick = { showWatchedPicker = true },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Watched Date: ${formatEpochDate(watchedAtEpochMs) ?: "Not set"}")
+            }
+
+            OutlinedTextField(
+                value = tagsText,
+                onValueChange = { tagsText = it },
+                label = { Text("Tags (comma-separated)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            OutlinedTextField(
+                value = overview,
+                onValueChange = { overview = it },
+                label = { Text("Overview") },
+                minLines = 2,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
             OutlinedTextField(
                 value = notes,
                 onValueChange = { notes = it },
@@ -448,6 +488,9 @@ fun WatchDetailSheet(
                                 onGoogleTv = onGoogleTv,
                                 currentSeason = currentSeason.toIntOrNull(),
                                 currentEpisode = currentEpisode.toIntOrNull(),
+                                watchedAtEpochMs = watchedAtEpochMs,
+                                overview = overview.trim().takeIf { it.isNotEmpty() },
+                                tagsJson = IndexRepository.encodeStringList(tagsText.split(',')),
                                 notes = notes.trim().takeIf { it.isNotEmpty() },
                             ),
                         )
@@ -458,5 +501,52 @@ fun WatchDetailSheet(
                 }
             }
         }
+    }
+
+    if (showWatchedPicker) {
+        val pickerState = rememberDatePickerState(initialSelectedDateMillis = toUtcPickerMillis(watchedAtEpochMs))
+        DatePickerDialog(
+            onDismissRequest = { showWatchedPicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        watchedAtEpochMs = fromUtcPickerMillis(pickerState.selectedDateMillis)
+                        showWatchedPicker = false
+                    },
+                ) { Text("Set") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(
+                        onClick = {
+                            watchedAtEpochMs = null
+                            showWatchedPicker = false
+                        },
+                    ) { Text("Clear") }
+                    TextButton(onClick = { showWatchedPicker = false }) { Text("Cancel") }
+                }
+            },
+        ) {
+            DatePicker(state = pickerState)
+        }
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("Delete title?") },
+            text = { Text("Remove \"${item.title}\" from your library? You can undo right after deleting.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDelete(item)
+                    },
+                ) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") }
+            },
+        )
     }
 }

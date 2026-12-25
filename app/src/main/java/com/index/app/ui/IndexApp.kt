@@ -1,37 +1,56 @@
 package com.index.app.ui
 
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Book
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Book
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Radar
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
@@ -44,11 +63,14 @@ import com.index.app.data.preferences.UserSettings
 import com.index.app.domain.model.BookFormat
 import com.index.app.domain.model.BookShelf
 import com.index.app.domain.model.MediaType
+import com.index.app.domain.model.RadarAlertTargetKind
 import com.index.app.domain.model.WatchShelf
 import com.index.app.ui.books.AddBookSheet
 import com.index.app.ui.books.BooksScreen
 import com.index.app.ui.books.BooksViewModel
 import com.index.app.ui.capture.QuickCaptureSheet
+import com.index.app.ui.home.HomeScreen
+import com.index.app.ui.home.HomeViewModel
 import com.index.app.ui.radar.RadarScreen
 import com.index.app.ui.settings.SettingsScreen
 import com.index.app.ui.settings.SettingsViewModel
@@ -78,6 +100,7 @@ private enum class IndexTab(
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector,
 ) {
+    HOME("home", "Home", Icons.Filled.Home, Icons.Outlined.Home),
     BOOKS("books", "Books", Icons.Filled.Book, Icons.Outlined.Book),
     MOVIES("movies", "Movies", Icons.Filled.Movie, Icons.Outlined.Movie),
     TV("tv", "TV", Icons.Filled.LiveTv, Icons.Outlined.LiveTv),
@@ -98,25 +121,33 @@ fun IndexApp(
     val settings by container.settingsRepository.settingsFlow.collectAsStateWithLifecycle(
         initialValue = UserSettings(),
     )
+    val activeAlertCount by container.repository.observeActiveRadarAlertCount().collectAsStateWithLifecycle(
+        initialValue = 0,
+    )
 
     IndexTheme(dynamicColor = settings.useDynamicColor) {
         val navController = rememberNavController()
         val backStackEntry by navController.currentBackStackEntryAsState()
-        val currentRoute = backStackEntry?.destination?.route ?: IndexTab.BOOKS.route
+        val currentRoute = backStackEntry?.destination?.route ?: IndexTab.HOME.route
         val isSettings = currentRoute == ROUTE_SETTINGS
         val activeTab = IndexTab.entries.firstOrNull { it.route == currentRoute }
 
+        fun navigateToTab(route: String) {
+            navController.navigate(route) {
+                popUpTo(IndexTab.HOME.route) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+
         LaunchedEffect(requestedTabRoute) {
             if (!requestedTabRoute.isNullOrBlank()) {
-                navController.navigate(requestedTabRoute) {
-                    popUpTo(IndexTab.BOOKS.route) { saveState = true }
-                    launchSingleTop = true
-                    restoreState = true
-                }
+                navigateToTab(requestedTabRoute)
                 onTabRequestConsumed()
             }
         }
 
+        val homeVm: HomeViewModel = viewModel(factory = HomeViewModel.factory(container))
         val booksVm: BooksViewModel = viewModel(factory = BooksViewModel.factory(container))
         val moviesVm: WatchViewModel = viewModel(
             key = "movies_vm",
@@ -132,153 +163,263 @@ fun IndexApp(
         var addWatchRequest by remember { mutableStateOf<AddWatchRequest?>(null) }
         var showGoogleTvBulkSheet by remember { mutableStateOf(false) }
         var showAskGeminiSheet by remember { mutableStateOf(false) }
-        val booksSearchFocus = remember { FocusRequester() }
-        val moviesSearchFocus = remember { FocusRequester() }
-        val tvSearchFocus = remember { FocusRequester() }
         var booksFocusTrigger by remember { mutableIntStateOf(0) }
         var moviesFocusTrigger by remember { mutableIntStateOf(0) }
         var tvFocusTrigger by remember { mutableIntStateOf(0) }
 
-        Scaffold(
-            topBar = {
-                TopAppBar(
-                    title = {
-                        Text(if (isSettings) "Settings" else activeTab?.label ?: "Index")
-                    },
-                    navigationIcon = {
-                        if (isSettings) {
-                            IconButton(onClick = { navController.popBackStack() }) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                            }
-                        }
-                    },
-                    actions = {
-                        if (!isSettings) {
-                            if (activeTab == IndexTab.BOOKS || activeTab == IndexTab.MOVIES || activeTab == IndexTab.TV) {
-                                IconButton(
-                                    onClick = {
-                                        when (activeTab) {
-                                            IndexTab.BOOKS -> booksFocusTrigger++
-                                            IndexTab.MOVIES -> moviesFocusTrigger++
-                                            IndexTab.TV -> tvFocusTrigger++
-                                            else -> Unit
-                                        }
-                                    },
-                                ) {
-                                    Icon(Icons.Filled.Add, contentDescription = "Add")
-                                }
-                            }
-                            IconButton(onClick = { showAskGeminiSheet = true }) {
-                                Icon(Icons.Filled.AutoAwesome, contentDescription = "Ask Gemini")
-                            }
-                            IconButton(onClick = { navController.navigate(ROUTE_SETTINGS) }) {
-                                Icon(Icons.Filled.Settings, contentDescription = "Settings")
-                            }
-                        }
-                    },
-                )
-            },
-            bottomBar = {
-                if (!isSettings) {
-                    NavigationBar {
+        var selectedBookId by rememberSaveable { mutableStateOf<Long?>(null) }
+        var selectedMovieId by rememberSaveable { mutableStateOf<Long?>(null) }
+        var selectedTvId by rememberSaveable { mutableStateOf<Long?>(null) }
+
+        fun openTarget(targetKind: String, targetItemId: Long) {
+            when (targetKind) {
+                RadarAlertTargetKind.BOOK -> {
+                    selectedBookId = targetItemId
+                    navigateToTab(IndexTab.BOOKS.route)
+                }
+                RadarAlertTargetKind.MOVIE -> {
+                    selectedMovieId = targetItemId
+                    navigateToTab(IndexTab.MOVIES.route)
+                }
+                RadarAlertTargetKind.TV -> {
+                    selectedTvId = targetItemId
+                    navigateToTab(IndexTab.TV.route)
+                }
+            }
+        }
+
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val useRail = maxWidth >= 600.dp
+            val isExpanded = maxWidth >= 840.dp
+
+            Row(modifier = Modifier.fillMaxSize()) {
+                if (useRail && !isSettings) {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .widthIn(min = 88.dp),
+                    ) {
                         IndexTab.entries.forEach { tab ->
                             val selected = currentRoute == tab.route
-                            NavigationBarItem(
+                            NavigationRailItem(
                                 selected = selected,
-                                onClick = {
-                                    if (!selected) {
-                                        navController.navigate(tab.route) {
-                                            popUpTo(IndexTab.BOOKS.route) { saveState = true }
-                                            launchSingleTop = true
-                                            restoreState = true
-                                        }
-                                    }
-                                },
+                                onClick = { if (!selected) navigateToTab(tab.route) },
                                 icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = tab.label,
+                                    NavTabIcon(
+                                        tab = tab,
+                                        selected = selected,
+                                        activeAlertCount = activeAlertCount,
                                     )
                                 },
-                                label = { Text(tab.label) },
+                                label = {
+                                    Text(
+                                        text = tab.label,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
                             )
                         }
                     }
                 }
-            },
-        ) { innerPadding ->
-            NavHost(
-                navController = navController,
-                startDestination = IndexTab.BOOKS.route,
-                modifier = Modifier.padding(innerPadding),
-            ) {
-                composable(IndexTab.BOOKS.route) {
-                    BooksScreen(
-                        viewModel = booksVm,
-                        searchFocusRequester = booksSearchFocus,
-                        focusSearchTrigger = booksFocusTrigger,
-                        onOpenAdd = { booksFocusTrigger++ },
-                        onOpenAddManual = { title, shelf, format ->
-                            addBookRequest = AddBookRequest(
-                                initialQuery = title,
-                                startInManualTab = true,
-                                initialShelf = shelf,
-                                initialFormat = format,
+
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                ) {
+                    Scaffold(
+                        topBar = {
+                            TopAppBar(
+                                title = {
+                                    Text(
+                                        text = if (isSettings) "Settings" else activeTab?.label ?: "Index",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                navigationIcon = {
+                                    if (isSettings) {
+                                        IconButton(onClick = { navController.popBackStack() }) {
+                                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                                        }
+                                    }
+                                },
+                                actions = {
+                                    if (!isSettings) {
+                                        if (activeTab == IndexTab.BOOKS || activeTab == IndexTab.MOVIES || activeTab == IndexTab.TV) {
+                                            TooltipIconButton(
+                                                tooltip = "Search & Add",
+                                                onClick = {
+                                                    when (activeTab) {
+                                                        IndexTab.BOOKS -> {
+                                                            if (!isExpanded) selectedBookId = null
+                                                            booksFocusTrigger++
+                                                        }
+                                                        IndexTab.MOVIES -> {
+                                                            if (!isExpanded) selectedMovieId = null
+                                                            moviesFocusTrigger++
+                                                        }
+                                                        IndexTab.TV -> {
+                                                            if (!isExpanded) selectedTvId = null
+                                                            tvFocusTrigger++
+                                                        }
+                                                        else -> Unit
+                                                    }
+                                                },
+                                            ) {
+                                                Icon(Icons.Filled.Add, contentDescription = "Search & Add")
+                                            }
+                                        }
+                                        TooltipIconButton(
+                                            tooltip = "Ask Gemini",
+                                            onClick = { showAskGeminiSheet = true },
+                                        ) {
+                                            Icon(Icons.Filled.AutoAwesome, contentDescription = "Ask Gemini")
+                                        }
+                                        TooltipIconButton(
+                                            tooltip = "Settings",
+                                            onClick = { navController.navigate(ROUTE_SETTINGS) },
+                                        ) {
+                                            Icon(Icons.Filled.Settings, contentDescription = "Settings")
+                                        }
+                                    }
+                                },
                             )
                         },
-                    )
-                }
-                composable(IndexTab.MOVIES.route) {
-                    WatchScreen(
-                        viewModel = moviesVm,
-                        mediaType = MediaType.MOVIE,
-                        settings = settings,
-                        searchFocusRequester = moviesSearchFocus,
-                        focusSearchTrigger = moviesFocusTrigger,
-                        onOpenAdd = { moviesFocusTrigger++ },
-                        onOpenAddManual = { title, shelf ->
-                            addWatchRequest = AddWatchRequest(
-                                mediaType = MediaType.MOVIE,
-                                initialQuery = title,
-                                startInManualTab = true,
-                                initialShelf = shelf,
-                            )
+                        bottomBar = {
+                            if (!useRail && !isSettings) {
+                                NavigationBar {
+                                    IndexTab.entries.forEach { tab ->
+                                        val selected = currentRoute == tab.route
+                                        NavigationBarItem(
+                                            selected = selected,
+                                            onClick = { if (!selected) navigateToTab(tab.route) },
+                                            icon = {
+                                                NavTabIcon(
+                                                    tab = tab,
+                                                    selected = selected,
+                                                    activeAlertCount = activeAlertCount,
+                                                )
+                                            },
+                                            label = {
+                                                Text(
+                                                    text = tab.label,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
+                            }
                         },
-                        onOpenBulkImport = { showGoogleTvBulkSheet = true },
-                        onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
-                    )
-                }
-                composable(IndexTab.TV.route) {
-                    WatchScreen(
-                        viewModel = tvVm,
-                        mediaType = MediaType.TV,
-                        settings = settings,
-                        searchFocusRequester = tvSearchFocus,
-                        focusSearchTrigger = tvFocusTrigger,
-                        onOpenAdd = { tvFocusTrigger++ },
-                        onOpenAddManual = { title, shelf ->
-                            addWatchRequest = AddWatchRequest(
-                                mediaType = MediaType.TV,
-                                initialQuery = title,
-                                startInManualTab = true,
-                                initialShelf = shelf,
-                            )
-                        },
-                        onOpenBulkImport = { showGoogleTvBulkSheet = true },
-                        onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
-                    )
-                }
-                composable(IndexTab.RADAR.route) {
-                    RadarScreen(
-                        container = container,
-                        settings = settings,
-                    )
-                }
-                composable(ROUTE_SETTINGS) {
-                    SettingsScreen(
-                        viewModel = settingsVm,
-                        onOpenGoogleTvBulkImport = { showGoogleTvBulkSheet = true },
-                    )
+                    ) { innerPadding ->
+                        NavHost(
+                            navController = navController,
+                            startDestination = IndexTab.HOME.route,
+                            modifier = Modifier.padding(innerPadding),
+                        ) {
+                            composable(IndexTab.HOME.route) {
+                                HomeScreen(
+                                    viewModel = homeVm,
+                                    isWideLayout = useRail,
+                                    onOpenBook = { id ->
+                                        selectedBookId = id
+                                        navigateToTab(IndexTab.BOOKS.route)
+                                    },
+                                    onOpenWatch = { type, id ->
+                                        if (type == MediaType.MOVIE) {
+                                            selectedMovieId = id
+                                            navigateToTab(IndexTab.MOVIES.route)
+                                        } else {
+                                            selectedTvId = id
+                                            navigateToTab(IndexTab.TV.route)
+                                        }
+                                    },
+                                    onOpenRadar = { navigateToTab(IndexTab.RADAR.route) },
+                                    onOpenTarget = ::openTarget,
+                                )
+                            }
+                            composable(IndexTab.BOOKS.route) {
+                                BooksScreen(
+                                    viewModel = booksVm,
+                                    focusSearchTrigger = booksFocusTrigger,
+                                    isExpandedLayout = isExpanded,
+                                    selectedBookId = selectedBookId,
+                                    onSelectBook = { selectedBookId = it },
+                                    onOpenAdd = { booksFocusTrigger++ },
+                                    onOpenAddManual = { title, shelf, format ->
+                                        addBookRequest = AddBookRequest(
+                                            initialQuery = title,
+                                            startInManualTab = true,
+                                            initialShelf = shelf,
+                                            initialFormat = format,
+                                        )
+                                    },
+                                )
+                            }
+                            composable(IndexTab.MOVIES.route) {
+                                WatchScreen(
+                                    viewModel = moviesVm,
+                                    mediaType = MediaType.MOVIE,
+                                    settings = settings,
+                                    focusSearchTrigger = moviesFocusTrigger,
+                                    isExpandedLayout = isExpanded,
+                                    selectedItemId = selectedMovieId,
+                                    onSelectItem = { selectedMovieId = it },
+                                    onOpenAdd = { moviesFocusTrigger++ },
+                                    onOpenAddManual = { title, shelf ->
+                                        addWatchRequest = AddWatchRequest(
+                                            mediaType = MediaType.MOVIE,
+                                            initialQuery = title,
+                                            startInManualTab = true,
+                                            initialShelf = shelf,
+                                        )
+                                    },
+                                    onOpenBulkImport = { showGoogleTvBulkSheet = true },
+                                    onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
+                                )
+                            }
+                            composable(IndexTab.TV.route) {
+                                WatchScreen(
+                                    viewModel = tvVm,
+                                    mediaType = MediaType.TV,
+                                    settings = settings,
+                                    focusSearchTrigger = tvFocusTrigger,
+                                    isExpandedLayout = isExpanded,
+                                    selectedItemId = selectedTvId,
+                                    onSelectItem = { selectedTvId = it },
+                                    onOpenAdd = { tvFocusTrigger++ },
+                                    onOpenAddManual = { title, shelf ->
+                                        addWatchRequest = AddWatchRequest(
+                                            mediaType = MediaType.TV,
+                                            initialQuery = title,
+                                            startInManualTab = true,
+                                            initialShelf = shelf,
+                                        )
+                                    },
+                                    onOpenBulkImport = { showGoogleTvBulkSheet = true },
+                                    onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
+                                )
+                            }
+                            composable(IndexTab.RADAR.route) {
+                                RadarScreen(
+                                    container = container,
+                                    settings = settings,
+                                    onOpenTarget = ::openTarget,
+                                )
+                            }
+                            composable(ROUTE_SETTINGS) {
+                                SettingsScreen(
+                                    viewModel = settingsVm,
+                                    onOpenGoogleTvBulkImport = { showGoogleTvBulkSheet = true },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -314,6 +455,7 @@ fun IndexApp(
         if (showAskGeminiSheet) {
             AskGeminiSheet(
                 repository = container.repository,
+                settings = settings,
                 onDismiss = { showAskGeminiSheet = false },
             )
         }
@@ -325,5 +467,43 @@ fun IndexApp(
                 onDismiss = onShareConsumed,
             )
         }
+    }
+}
+
+@Composable
+private fun NavTabIcon(
+    tab: IndexTab,
+    selected: Boolean,
+    activeAlertCount: Int,
+) {
+    val icon = if (selected) tab.selectedIcon else tab.unselectedIcon
+    if (tab == IndexTab.RADAR && activeAlertCount > 0) {
+        BadgedBox(
+            badge = {
+                Badge {
+                    Text(if (activeAlertCount > 99) "99+" else activeAlertCount.toString())
+                }
+            },
+        ) {
+            Icon(imageVector = icon, contentDescription = tab.label)
+        }
+    } else {
+        Icon(imageVector = icon, contentDescription = tab.label)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TooltipIconButton(
+    tooltip: String,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(),
+        tooltip = { PlainTooltip { Text(tooltip) } },
+        state = rememberTooltipState(),
+    ) {
+        IconButton(onClick = onClick, content = content)
     }
 }

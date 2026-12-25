@@ -33,6 +33,7 @@ data class SettingsUiState(
     val dialogTitle: String? = null,
     val dialogMessage: String? = null,
     val pendingDedupeMessage: String? = null,
+    val pendingWatchDedupeMessage: String? = null,
 )
 
 class SettingsViewModel(
@@ -48,21 +49,23 @@ class SettingsViewModel(
     private val dialogTitle = MutableStateFlow<String?>(null)
     private val dialogMessage = MutableStateFlow<String?>(null)
     private val pendingDedupeMessage = MutableStateFlow<String?>(null)
+    private val pendingWatchDedupeMessage = MutableStateFlow<String?>(null)
 
     val uiState: StateFlow<SettingsUiState> = combine(
         settingsRepository.settingsFlow,
         isBusy,
         busyLabel,
         combine(dialogTitle, dialogMessage) { t, m -> t to m },
-        pendingDedupeMessage,
-    ) { settings, busy, label, dialog, dedupeMsg ->
+        combine(pendingDedupeMessage, pendingWatchDedupeMessage) { b, w -> b to w },
+    ) { settings, busy, label, dialog, dedupePair ->
         SettingsUiState(
             settings = settings,
             isBusy = busy,
             busyLabel = label,
             dialogTitle = dialog.first,
             dialogMessage = dialog.second,
-            pendingDedupeMessage = dedupeMsg,
+            pendingDedupeMessage = dedupePair.first,
+            pendingWatchDedupeMessage = dedupePair.second,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
 
@@ -104,6 +107,46 @@ class SettingsViewModel(
                     showDialog(
                         "Books Merged",
                         "Merged ${summary.groupsMerged} title(s) and removed ${summary.rowsRemoved} duplicate row(s).$extra",
+                    )
+                },
+                onFailure = { err ->
+                    showDialog("Merge Failed", err.message ?: "Unknown error")
+                },
+            )
+            setBusy(false, null)
+        }
+    }
+
+    fun checkDuplicateWatchItems() {
+        viewModelScope.launch {
+            val preview = repository.previewDuplicateWatchItems()
+            if (preview.duplicateRowCount == 0) {
+                showDialog("No Duplicates Found", "Your Movies & TV library is already clean.")
+            } else {
+                pendingWatchDedupeMessage.value =
+                    "Found ${preview.duplicateRowCount} duplicate entr" +
+                        "${if (preview.duplicateRowCount == 1) "y" else "ies"} across " +
+                        "${preview.groupCount} title${if (preview.groupCount == 1) "" else "s"}. " +
+                        "Merge them now? Movies and TV are kept separate, and ratings, posters, episode progress, tags, and notes will be preserved."
+            }
+        }
+    }
+
+    fun cancelMergeDuplicateWatchItems() {
+        pendingWatchDedupeMessage.value = null
+    }
+
+    fun confirmMergeDuplicateWatchItems() {
+        viewModelScope.launch {
+            pendingWatchDedupeMessage.value = null
+            setBusy(true, "Merging duplicate movies & TV…")
+            runCatching {
+                repository.mergeDuplicateWatchItems()
+            }.fold(
+                onSuccess = { summary ->
+                    showDialog(
+                        "Movies & TV Merged",
+                        "Merged ${summary.groupsMerged} title(s) and removed ${summary.rowsRemoved} duplicate row(s).",
                     )
                 },
                 onFailure = { err ->

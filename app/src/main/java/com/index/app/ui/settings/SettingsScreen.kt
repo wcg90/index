@@ -460,6 +460,13 @@ fun SettingsScreen(
             ) {
                 Text("Merge Duplicate Books")
             }
+            OutlinedButton(
+                onClick = viewModel::checkDuplicateWatchItems,
+                enabled = !state.isBusy,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Merge Duplicate Movies & TV")
+            }
         }
 
         // SAF JSON Backup & Auto-Backup
@@ -583,6 +590,24 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = viewModel::cancelMergeDuplicateBooks) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    if (state.pendingWatchDedupeMessage != null) {
+        AlertDialog(
+            onDismissRequest = viewModel::cancelMergeDuplicateWatchItems,
+            title = { Text("Merge Duplicate Movies & TV?") },
+            text = { Text(state.pendingWatchDedupeMessage!!) },
+            confirmButton = {
+                TextButton(onClick = viewModel::confirmMergeDuplicateWatchItems) {
+                    Text("Merge")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::cancelMergeDuplicateWatchItems) {
                     Text("Cancel")
                 }
             },

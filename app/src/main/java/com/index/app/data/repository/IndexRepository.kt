@@ -13,9 +13,12 @@ import com.index.app.data.backup.toEntityOrNull
 import com.index.app.data.importer.BookDeduplicator
 import com.index.app.data.importer.DuplicateBooksPreview
 import com.index.app.data.importer.DuplicateMergeSummary
+import com.index.app.data.importer.DuplicateWatchMergeSummary
+import com.index.app.data.importer.DuplicateWatchPreview
 import com.index.app.data.importer.ImportSummary
 import com.index.app.data.importer.LetterboxdImportParser
 import com.index.app.data.importer.ParsedLetterboxdFilm
+import com.index.app.data.importer.WatchDeduplicator
 import com.index.app.data.local.BookEntity
 import com.index.app.data.local.FollowedAuthorEntity
 import com.index.app.data.local.IndexDatabase
@@ -492,6 +495,31 @@ class IndexRepository(
         }
 
     suspend fun deleteWatchItem(item: WatchItemEntity) = watchItemDao.delete(item)
+
+    suspend fun previewDuplicateWatchItems(): DuplicateWatchPreview {
+        val items = watchItemDao.getAllSnapshot()
+        val groups = WatchDeduplicator.findDuplicateGroups(items)
+        val extraRows = groups.sumOf { it.size - 1 }
+        return DuplicateWatchPreview(groupCount = groups.size, duplicateRowCount = extraRows)
+    }
+
+    suspend fun mergeDuplicateWatchItems(): DuplicateWatchMergeSummary = database.withTransaction {
+        val items = watchItemDao.getAllSnapshot()
+        val groups = WatchDeduplicator.findDuplicateGroups(items)
+        var rowsRemoved = 0
+        for (group in groups) {
+            val plan = WatchDeduplicator.mergeGroup(group)
+            watchItemDao.update(plan.merged)
+            plan.idsToDelete.forEach { id ->
+                watchItemDao.deleteById(id)
+                rowsRemoved++
+            }
+        }
+        DuplicateWatchMergeSummary(
+            groupsMerged = groups.size,
+            rowsRemoved = rowsRemoved,
+        )
+    }
 
     suspend fun searchWatchMedia(
         apiKey: String,

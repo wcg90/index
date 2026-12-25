@@ -4,6 +4,8 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -29,6 +32,7 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -51,6 +55,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.index.app.IndexAppContainer
 import com.index.app.data.preferences.UserSettings
 import com.index.app.data.radar.RadarNotificationHelper
+import com.index.app.domain.model.RadarAlertType
+import com.index.app.domain.model.RadarFrequency
 import com.index.app.ui.watch.openExternalUrl
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -61,16 +67,25 @@ import java.time.format.DateTimeFormatter
 fun RadarScreen(
     container: IndexAppContainer,
     settings: UserSettings,
+    onOpenTarget: (targetKind: String, targetItemId: Long) -> Unit = { _, _ -> },
 ) {
     val repository = container.repository
     val authors by repository.observeFollowedAuthors().collectAsStateWithLifecycle(initialValue = emptyList())
-    val alerts by repository.observeActiveRadarAlerts().collectAsStateWithLifecycle(initialValue = emptyList())
+    val activeAlerts by repository.observeActiveRadarAlerts().collectAsStateWithLifecycle(initialValue = emptyList())
+    val allAlerts by repository.observeAllRadarAlerts().collectAsStateWithLifecycle(initialValue = emptyList())
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
     var authorName by remember { mutableStateOf("") }
     var isSyncing by remember { mutableStateOf(false) }
     var lastStatus by remember { mutableStateOf<String?>(null) }
+    var selectedType by remember { mutableStateOf<RadarAlertType?>(null) }
+    var showDismissed by remember { mutableStateOf(false) }
+
+    val baseAlerts = if (showDismissed) allAlerts else activeAlerts
+    val visibleAlerts = remember(baseAlerts, selectedType) {
+        if (selectedType == null) baseAlerts else baseAlerts.filter { it.type == selectedType }
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -123,6 +138,21 @@ fun RadarScreen(
                         )
                     }
 
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        RadarFrequency.entries.forEach { freq ->
+                            FilterChip(
+                                selected = settings.radarFrequency == freq,
+                                onClick = {
+                                    scope.launch {
+                                        container.settingsRepository.setRadarFrequency(freq)
+                                        container.radarSyncScheduler.syncSchedule()
+                                    }
+                                },
+                                label = { Text(freq.displayName) },
+                            )
+                        }
+                    }
+
                     val libSummary = if (settings.libbyLibraries.isEmpty()) {
                         "no Libby libraries"
                     } else {
@@ -172,6 +202,7 @@ fun RadarScreen(
                                     }.fold(
                                         onSuccess = { res ->
                                             lastStatus = "Done: ${res.newAlerts} new alerts" +
+                                                (if (res.hardcoverSynced) ", Hardcover synced" else "") +
                                                 if (res.letterboxdImported > 0 || res.letterboxdUpdated > 0) {
                                                     ", Letterboxd +${res.letterboxdImported}/${res.letterboxdUpdated} updated"
                                                 } else ""
@@ -194,7 +225,7 @@ fun RadarScreen(
                             }
                             Text("Refresh Radar Now")
                         }
-                        if (alerts.isNotEmpty()) {
+                        if (activeAlerts.isNotEmpty()) {
                             TextButton(onClick = { scope.launch { repository.clearRadarAlerts() } }) {
                                 Text("Clear All")
                             }
@@ -204,13 +235,50 @@ fun RadarScreen(
             }
         }
 
-        if (alerts.isNotEmpty()) {
+        if (allAlerts.isNotEmpty()) {
             item {
-                Text("Alerts (${alerts.size})", style = MaterialTheme.typography.titleMedium)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Alerts (${visibleAlerts.size})", style = MaterialTheme.typography.titleMedium)
+                        FilterChip(
+                            selected = showDismissed,
+                            onClick = { showDismissed = !showDismissed },
+                            label = { Text("Show Dismissed") },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(
+                            selected = selectedType == null,
+                            onClick = { selectedType = null },
+                            label = { Text("All") },
+                        )
+                        RadarAlertType.entries.forEach { type ->
+                            FilterChip(
+                                selected = selectedType == type,
+                                onClick = { selectedType = if (selectedType == type) null else type },
+                                label = { Text(type.displayName) },
+                            )
+                        }
+                    }
+                }
             }
-            items(alerts, key = { "alert_${it.id}" }) { alert ->
+            items(visibleAlerts, key = { "alert_${it.id}" }) { alert ->
+                val hasTarget = alert.targetKind != null && alert.targetItemId != null
                 ElevatedCard(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = hasTarget) {
+                            onOpenTarget(alert.targetKind!!, alert.targetItemId!!)
+                        },
                     shape = RoundedCornerShape(14.dp),
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -220,21 +288,23 @@ fun RadarScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer,
+                                color = if (alert.isDismissed) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.primaryContainer,
                                 shape = RoundedCornerShape(8.dp),
                             ) {
                                 Text(
-                                    text = alert.type.displayName,
+                                    text = if (alert.isDismissed) "${alert.type.displayName} (Dismissed)" else alert.type.displayName,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    color = if (alert.isDismissed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onPrimaryContainer,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                 )
                             }
-                            IconButton(
-                                onClick = { scope.launch { repository.dismissRadarAlert(alert.id) } },
-                                modifier = Modifier.size(28.dp),
-                            ) {
-                                Icon(Icons.Filled.Close, contentDescription = "Dismiss", modifier = Modifier.size(16.dp))
+                            if (!alert.isDismissed) {
+                                IconButton(
+                                    onClick = { scope.launch { repository.dismissRadarAlert(alert.id) } },
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Dismiss", modifier = Modifier.size(16.dp))
+                                }
                             }
                         }
                         Text(alert.title, style = MaterialTheme.typography.titleSmall)
@@ -243,14 +313,22 @@ fun RadarScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        alert.actionUrl?.let { url ->
-                            AssistChip(
-                                onClick = { openExternalUrl(context, url) },
-                                label = { Text("Open") },
-                                leadingIcon = {
-                                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
-                                },
-                            )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (hasTarget) {
+                                AssistChip(
+                                    onClick = { onOpenTarget(alert.targetKind!!, alert.targetItemId!!) },
+                                    label = { Text("View in Library") },
+                                )
+                            }
+                            alert.actionUrl?.let { url ->
+                                AssistChip(
+                                    onClick = { openExternalUrl(context, url) },
+                                    label = { Text("Open Link") },
+                                    leadingIcon = {
+                                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    },
+                                )
+                            }
                         }
                     }
                 }

@@ -1,0 +1,504 @@
+package com.index.app.ui.books
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Book
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.LocalLibrary
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.index.app.data.local.BookEntity
+import com.index.app.data.remote.LibbyLinks
+import com.index.app.data.remote.OverDriveClient
+import com.index.app.data.repository.IndexRepository
+import com.index.app.domain.model.BookShelf
+import com.index.app.domain.model.ConfiguredLibbyLibrary
+import com.index.app.ui.watch.openExternalUrl
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun BookDetailView(
+    book: BookEntity,
+    libbyLibraries: List<ConfiguredLibbyLibrary>,
+    isCheckingLibby: Boolean,
+    isRefreshingMetadata: Boolean,
+    isSidePane: Boolean,
+    onBack: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: (BookEntity) -> Unit,
+    onQuickMoveShelf: (BookShelf) -> Unit,
+    onUpdatePage: (Int) -> Unit,
+    onCheckLibby: () -> Unit,
+    onRefreshMetadata: () -> Unit,
+) {
+    val context = LocalContext.current
+    var showDeleteConfirm by remember(book.id) { mutableStateOf(false) }
+    var expandSynopsis by remember(book.id) { mutableStateOf(false) }
+
+    val genres = remember(book.genresJson) { IndexRepository.decodeStringList(book.genresJson) }
+    val tags = remember(book.tagsJson) { IndexRepository.decodeStringList(book.tagsJson) }
+    val availabilityMap = remember(
+        book.id,
+        book.libbyAvailabilityMapJson,
+        book.libbyPinesAvailabilityJson,
+        book.libbyFultonAvailabilityJson,
+    ) {
+        IndexRepository.resolveLibbyAvailabilityMap(book, libbyLibraries)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // Action header
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    imageVector = if (isSidePane) Icons.Filled.Close else Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = if (isSidePane) "Close detail" else "Back",
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onRefreshMetadata, enabled = !isRefreshingMetadata) {
+                    if (isRefreshingMetadata) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh metadata")
+                    }
+                }
+                IconButton(onClick = onEdit) {
+                    Icon(Icons.Filled.Edit, contentDescription = "Edit book")
+                }
+                IconButton(onClick = { showDeleteConfirm = true }) {
+                    Icon(
+                        imageVector = Icons.Filled.Delete,
+                        contentDescription = "Delete book",
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        }
+
+        // Hero section
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(104.dp)
+                    .height(156.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (!book.coverUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = book.coverUrl,
+                        contentDescription = book.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.Book,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(36.dp),
+                    )
+                }
+            }
+
+            Spacer(Modifier.width(14.dp))
+
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = book.title,
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+                if (book.author.isNotBlank()) {
+                    Text(
+                        text = book.author,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (!book.seriesName.isNullOrBlank()) {
+                    val pos = book.seriesPosition?.let { p ->
+                        if (p % 1.0 == 0.0) " #${p.toInt()}" else " #$p"
+                    }.orEmpty()
+                    Text(
+                        text = "${book.seriesName}$pos",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                val meta = listOfNotNull(
+                    book.releaseDate?.take(4)?.takeIf { it.isNotBlank() },
+                    book.pageCount?.takeIf { it > 0 }?.let { "$it pp" },
+                    book.preferredFormat.displayName,
+                ).joinToString(" · ")
+                if (meta.isNotEmpty()) {
+                    Text(
+                        text = meta,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.height(2.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    book.personalRating?.let { rating ->
+                        DetailRatingPill(
+                            label = "You ${formatDetailRating(rating)}",
+                            accent = true,
+                        )
+                    }
+                    book.communityRating?.let { avg ->
+                        val src = book.communityRatingSource ?: "Avg"
+                        DetailRatingPill(
+                            label = "$src ${String.format(Locale.US, "%.2f", avg)}",
+                            accent = false,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Genres & Custom Tags
+        if (genres.isNotEmpty() || tags.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                genres.forEach { genre ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = RoundedCornerShape(8.dp),
+                    ) {
+                        Text(
+                            text = genre,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                tags.forEach { tag ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = RoundedCornerShape(8.dp),
+                    ) {
+                        Text(
+                            text = "#$tag",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        // Quick Shelf Switcher
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            BookShelf.entries.forEach { option ->
+                FilterChip(
+                    selected = book.shelf == option,
+                    onClick = { if (book.shelf != option) onQuickMoveShelf(option) },
+                    label = { Text(option.displayName) },
+                )
+            }
+        }
+
+        // Reading Progress Card
+        ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val curPage = (book.currentPage ?: 0).coerceAtLeast(0)
+                val totalPages = book.pageCount?.takeIf { it > 0 }
+                val progressText = if (totalPages != null) {
+                    val pct = ((curPage.toFloat() / totalPages.toFloat()) * 100f).toInt().coerceIn(0, 100)
+                    "Page $curPage of $totalPages ($pct%)"
+                } else {
+                    "Page $curPage"
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Reading Progress", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = progressText,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                if (totalPages != null) {
+                    LinearProgressIndicator(
+                        progress = { (curPage.toFloat() / totalPages.toFloat()).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { onUpdatePage(curPage + 25) }) {
+                        Text("+25 pages")
+                    }
+                    if (book.shelf != BookShelf.FINISHED) {
+                        Button(onClick = { onQuickMoveShelf(BookShelf.FINISHED) }) {
+                            Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Mark Finished")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Synopsis
+        if (!book.synopsis.isNullOrBlank()) {
+            ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Synopsis", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = book.synopsis,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = if (expandSynopsis) Int.MAX_VALUE else 5,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (book.synopsis.length > 260) {
+                        TextButton(
+                            onClick = { expandSynopsis = !expandSynopsis },
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                        ) {
+                            Text(if (expandSynopsis) "Show less" else "Read more")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Dynamic Libby Availability Card
+        ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.LocalLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Libby Availability", style = MaterialTheme.typography.titleSmall)
+                    }
+                    TextButton(onClick = onCheckLibby, enabled = !isCheckingLibby) {
+                        if (isCheckingLibby) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text("Check Now")
+                    }
+                }
+                if (libbyLibraries.isEmpty()) {
+                    Text(
+                        text = "Add OverDrive library keys in Settings to check Libby availability.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    libbyLibraries.forEach { lib ->
+                        val cleanKey = lib.key.trim().lowercase(Locale.ROOT)
+                        val avail = availabilityMap[cleanKey]
+                        val fallbackStatus = when (cleanKey) {
+                            "gadd" -> book.libbyPinesStatus
+                            "afpls" -> book.libbyFultonStatus
+                            else -> null
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "${lib.displayName} — ${avail?.let { OverDriveClient.formatStatusSummary(it) } ?: fallbackStatus ?: "Not checked yet"}",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            if (avail != null && (avail.ebook != null || avail.audiobook != null)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    avail.ebook?.let { ebook ->
+                                        AssistChip(
+                                            onClick = { openExternalUrl(context, LibbyLinks.titleUrl(lib.key, ebook.overdriveId)) },
+                                            label = { Text("Open eBook") },
+                                            leadingIcon = {
+                                                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            },
+                                        )
+                                    }
+                                    avail.audiobook?.let { audio ->
+                                        AssistChip(
+                                            onClick = { openExternalUrl(context, LibbyLinks.titleUrl(lib.key, audio.overdriveId)) },
+                                            label = { Text("Open Audio") },
+                                            leadingIcon = {
+                                                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Dates & Notes
+        ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Dates & Notes", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = "Started: ${formatEpochDate(book.startedAtEpochMs) ?: "Not set"}  ·  Finished: ${formatEpochDate(book.finishedAtEpochMs) ?: "Not set"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (!book.hardcoverSlug.isNullOrBlank()) {
+                    AssistChip(
+                        onClick = { openExternalUrl(context, "https://hardcover.app/books/${book.hardcoverSlug}") },
+                        label = { Text("Open on Hardcover") },
+                        leadingIcon = {
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                        },
+                    )
+                }
+                if (!book.notes.isNullOrBlank()) {
+                    Text(
+                        text = book.notes,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                } else {
+                    Text(
+                        text = "No notes yet. Tap Edit to add thoughts, tags, or dates.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("Delete book?") },
+            text = { Text("Remove \"${book.title}\" from your library? You can undo right after deleting.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDelete(book)
+                    },
+                ) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun DetailRatingPill(
+    label: String,
+    accent: Boolean,
+) {
+    val bg = if (accent) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.tertiaryContainer
+    val fg = if (accent) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onTertiaryContainer
+    Surface(color = bg, shape = RoundedCornerShape(8.dp)) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Icon(Icons.Filled.Star, contentDescription = null, tint = fg, modifier = Modifier.size(13.dp))
+            Text(label, style = MaterialTheme.typography.labelSmall, color = fg, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+internal fun formatEpochDate(epochMs: Long?): String? {
+    if (epochMs == null || epochMs <= 0L) return null
+    return runCatching {
+        Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("yyyy-MM-dd"))
+    }.getOrNull()
+}
+
+private fun formatDetailRating(value: Double): String =
+    if (value % 1.0 == 0.0) value.toInt().toString() else String.format(Locale.US, "%.1f", value)

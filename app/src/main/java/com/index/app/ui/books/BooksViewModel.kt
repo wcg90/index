@@ -31,6 +31,7 @@ enum class BookSort(val displayName: String) {
     MY_RATING("My Rating"),
     COMMUNITY_RATING("Community"),
     SERIES("Series"),
+    FINISHED_DATE("Finished"),
 }
 
 data class BooksUiState(
@@ -38,9 +39,13 @@ data class BooksUiState(
     val filteredBooks: List<BookEntity> = emptyList(),
     val selectedShelf: BookShelf? = null,
     val selectedFormat: BookFormat? = null,
+    val selectedTag: String? = null,
+    val libbyAvailableOnly: Boolean = false,
+    val allTags: List<String> = emptyList(),
     val selectedSort: BookSort = BookSort.RECENTLY_ADDED,
     val searchQuery: String = "",
     val groupBySeries: Boolean = false,
+    val useGridView: Boolean = false,
     val remoteResults: List<BookSearchResult> = emptyList(),
     val isSearchingRemote: Boolean = false,
     val remoteError: String? = null,
@@ -50,7 +55,9 @@ data class BooksUiState(
     val inlineSearchedQuery: String = "",
     val checkingLibbyBookId: Long? = null,
     val isBatchCheckingLibby: Boolean = false,
+    val isRefreshingMetadata: Boolean = false,
     val statusMessage: String? = null,
+    val canUndoDelete: Boolean = false,
     val libbyLibraries: List<ConfiguredLibbyLibrary> = ConfiguredLibbyLibrary.DEFAULT_LIBRARIES,
 )
 
@@ -61,6 +68,8 @@ class BooksViewModel(
 
     private val selectedShelf = MutableStateFlow<BookShelf?>(null)
     private val selectedFormat = MutableStateFlow<BookFormat?>(null)
+    private val selectedTag = MutableStateFlow<String?>(null)
+    private val libbyAvailableOnly = MutableStateFlow(false)
     private val selectedSort = MutableStateFlow(BookSort.RECENTLY_ADDED)
     private val searchQuery = MutableStateFlow("")
     private val groupBySeries = MutableStateFlow(false)
@@ -73,17 +82,28 @@ class BooksViewModel(
     private val inlineSearchedQuery = MutableStateFlow("")
     private val checkingLibbyBookId = MutableStateFlow<Long?>(null)
     private val isBatchCheckingLibby = MutableStateFlow(false)
+    private val isRefreshingMetadata = MutableStateFlow(false)
     private val statusMessage = MutableStateFlow<String?>(null)
+    private val canUndoDelete = MutableStateFlow(false)
+    private var lastDeletedBook: BookEntity? = null
     private var inlineSearchJob: Job? = null
 
     private val filterFlow = combine(
         selectedShelf,
         selectedFormat,
         selectedSort,
-        searchQuery,
-        groupBySeries,
-    ) { shelf, fmt, sort, query, group ->
-        FilterParams(shelf, fmt, sort, query, group)
+        combine(searchQuery, selectedTag) { q, t -> q to t },
+        combine(groupBySeries, libbyAvailableOnly) { g, l -> g to l },
+    ) { shelf, fmt, sort, qtPair, glPair ->
+        FilterParams(
+            shelf = shelf,
+            format = fmt,
+            sort = sort,
+            query = qtPair.first,
+            tag = qtPair.second,
+            groupBySeries = glPair.first,
+            libbyAvailableOnly = glPair.second,
+        )
     }
 
     private val remoteFlow = combine(
@@ -91,9 +111,21 @@ class BooksViewModel(
         isSearchingRemote,
         remoteError,
         checkingLibbyBookId,
-        combine(isBatchCheckingLibby, statusMessage) { batch, msg -> batch to msg },
-    ) { results, searching, err, libbyId, batchPair ->
-        RemoteParams(results, searching, err, libbyId, batchPair.first, batchPair.second)
+        combine(
+            combine(isBatchCheckingLibby, isRefreshingMetadata) { b, r -> b to r },
+            combine(statusMessage, canUndoDelete) { m, u -> m to u },
+        ) { br, mu -> br to mu },
+    ) { results, searching, err, libbyId, tail ->
+        RemoteParams(
+            results = results,
+            searching = searching,
+            err = err,
+            checkingLibbyBookId = libbyId,
+            isBatchCheckingLibby = tail.first.first,
+            isRefreshingMetadata = tail.first.second,
+            statusMessage = tail.second.first,
+            canUndoDelete = tail.second.second,
+        )
     }
 
     private val inlineSearchFlow = combine(
@@ -112,11 +144,21 @@ class BooksViewModel(
         remoteFlow,
         inlineSearchFlow,
     ) { books, settings, filter, remote, inline ->
+        val allTags = books
+            .flatMap { IndexRepository.decodeStringList(it.tagsJson) }
+            .distinctBy { it.lowercase(Locale.ROOT) }
+            .sortedBy { it.lowercase(Locale.ROOT) }
         val filtered = books.filter { book ->
             val shelfMatch = filter.shelf == null || book.shelf == filter.shelf
             val formatMatch = filter.format == null || book.preferredFormat == filter.format
             val queryMatch = LibrarySearchMatcher.matchesBookQuery(book, filter.query)
-            shelfMatch && formatMatch && queryMatch
+            val tagMatch = filter.tag == null || IndexRepository.decodeStringList(book.tagsJson)
+                .any { it.equals(filter.tag, ignoreCase = true) }
+            val libbyMatch = !filter.libbyAvailableOnly ||
+                IndexRepository.resolveLibbyAvailabilityMap(book, settings.libbyLibraries).values.any { avail ->
+                    avail.ebook?.isAvailable == true || avail.audiobook?.isAvailable == true
+                }
+            shelfMatch && formatMatch && queryMatch && tagMatch && libbyMatch
         }
         val sorted = when (filter.sort) {
             BookSort.RECENTLY_ADDED -> filtered.sortedByDescending { it.addedAtEpochMs }
@@ -135,15 +177,23 @@ class BooksViewModel(
                     .thenBy { it.seriesPosition ?: Double.MAX_VALUE }
                     .thenBy { it.title.lowercase(Locale.ROOT) },
             )
+            BookSort.FINISHED_DATE -> filtered.sortedWith(
+                compareByDescending<BookEntity> { it.finishedAtEpochMs ?: -1L }
+                    .thenBy { it.title.lowercase(Locale.ROOT) },
+            )
         }
         BooksUiState(
             allBooks = books,
             filteredBooks = sorted,
             selectedShelf = filter.shelf,
             selectedFormat = filter.format,
+            selectedTag = filter.tag,
+            libbyAvailableOnly = filter.libbyAvailableOnly,
+            allTags = allTags,
             selectedSort = filter.sort,
             searchQuery = filter.query,
             groupBySeries = filter.groupBySeries,
+            useGridView = settings.useGridView,
             remoteResults = remote.results,
             isSearchingRemote = remote.searching,
             remoteError = remote.err,
@@ -153,7 +203,9 @@ class BooksViewModel(
             inlineSearchedQuery = inline.searchedQuery,
             checkingLibbyBookId = remote.checkingLibbyBookId,
             isBatchCheckingLibby = remote.isBatchCheckingLibby,
+            isRefreshingMetadata = remote.isRefreshingMetadata,
             statusMessage = remote.statusMessage,
+            canUndoDelete = remote.canUndoDelete,
             libbyLibraries = settings.libbyLibraries,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BooksUiState())
@@ -164,6 +216,21 @@ class BooksViewModel(
 
     fun selectFormat(format: BookFormat?) {
         selectedFormat.value = format
+    }
+
+    fun selectTag(tag: String?) {
+        selectedTag.value = tag
+    }
+
+    fun toggleLibbyAvailableOnly() {
+        libbyAvailableOnly.value = !libbyAvailableOnly.value
+    }
+
+    fun toggleGridView() {
+        viewModelScope.launch {
+            val current = settingsRepository.getSnapshot().useGridView
+            settingsRepository.setUseGridView(!current)
+        }
     }
 
     fun selectSort(sort: BookSort) {
@@ -229,6 +296,7 @@ class BooksViewModel(
 
     fun clearStatusMessage() {
         statusMessage.value = null
+        canUndoDelete.value = false
     }
 
     fun searchRemote(query: String) {
@@ -351,7 +419,100 @@ class BooksViewModel(
     }
 
     fun deleteBook(book: BookEntity) {
-        viewModelScope.launch { repository.deleteBook(book) }
+        viewModelScope.launch {
+            lastDeletedBook = book
+            repository.deleteBook(book)
+            canUndoDelete.value = true
+            statusMessage.value = "Deleted ${book.title}"
+        }
+    }
+
+    fun undoDeleteBook() {
+        val toRestore = lastDeletedBook ?: return
+        lastDeletedBook = null
+        canUndoDelete.value = false
+        viewModelScope.launch {
+            repository.saveBook(toRestore.copy(id = 0))
+            statusMessage.value = "Restored ${toRestore.title}"
+        }
+    }
+
+    fun quickMoveShelf(book: BookEntity, shelf: BookShelf) {
+        val now = System.currentTimeMillis()
+        val updated = book.copy(
+            shelf = shelf,
+            startedAtEpochMs = if (shelf == BookShelf.READING) book.startedAtEpochMs ?: now else book.startedAtEpochMs,
+            finishedAtEpochMs = if (shelf == BookShelf.FINISHED) book.finishedAtEpochMs ?: now else book.finishedAtEpochMs,
+            currentPage = if (shelf == BookShelf.FINISHED && book.pageCount != null) book.pageCount else book.currentPage,
+        )
+        saveBook(updated)
+        statusMessage.value = "Moved ${book.title} to ${shelf.displayName}"
+    }
+
+    fun updateCurrentPage(book: BookEntity, newPage: Int) {
+        val clamped = if (book.pageCount != null && book.pageCount > 0) {
+            newPage.coerceIn(0, book.pageCount)
+        } else {
+            newPage.coerceAtLeast(0)
+        }
+        val now = System.currentTimeMillis()
+        val isComplete = book.pageCount != null && book.pageCount > 0 && clamped >= book.pageCount
+        val targetShelf = when {
+            isComplete -> BookShelf.FINISHED
+            book.shelf == BookShelf.BACKLOG || book.shelf == BookShelf.UP_NEXT -> BookShelf.READING
+            else -> book.shelf
+        }
+        val updated = book.copy(
+            currentPage = clamped,
+            shelf = targetShelf,
+            startedAtEpochMs = book.startedAtEpochMs ?: now,
+            finishedAtEpochMs = if (isComplete) book.finishedAtEpochMs ?: now else book.finishedAtEpochMs,
+        )
+        saveBook(updated)
+        if (isComplete) {
+            statusMessage.value = "Finished ${book.title}!"
+        }
+    }
+
+    fun refreshBookMetadata(book: BookEntity, onUpdated: (BookEntity) -> Unit = {}) {
+        viewModelScope.launch {
+            if (isRefreshingMetadata.value) return@launch
+            isRefreshingMetadata.value = true
+            val settings = settingsRepository.getSnapshot()
+            repository.refreshBookMetadata(book, settings.hardcoverToken).fold(
+                onSuccess = { updated ->
+                    onUpdated(updated)
+                    statusMessage.value = "Updated metadata for ${updated.title}"
+                },
+                onFailure = { err ->
+                    statusMessage.value = err.message ?: "Metadata refresh failed"
+                },
+            )
+            isRefreshingMetadata.value = false
+        }
+    }
+
+    fun refreshMissingMetadata() {
+        viewModelScope.launch {
+            if (isRefreshingMetadata.value) return@launch
+            isRefreshingMetadata.value = true
+            statusMessage.value = "Refreshing missing book metadata…"
+            val settings = settingsRepository.getSnapshot()
+            repository.refreshMissingBookMetadata(settings.hardcoverToken).fold(
+                onSuccess = { summary ->
+                    statusMessage.value = if (summary.checked == 0) {
+                        "All books already have metadata."
+                    } else {
+                        "Updated ${summary.updated}/${summary.checked} book(s)" +
+                            if (summary.failed > 0) " (${summary.failed} failed)." else "."
+                    }
+                },
+                onFailure = { err ->
+                    statusMessage.value = err.message ?: "Metadata refresh failed"
+                },
+            )
+            isRefreshingMetadata.value = false
+        }
     }
 
     private data class FilterParams(
@@ -359,7 +520,9 @@ class BooksViewModel(
         val format: BookFormat?,
         val sort: BookSort,
         val query: String,
+        val tag: String?,
         val groupBySeries: Boolean,
+        val libbyAvailableOnly: Boolean,
     )
 
     private data class RemoteParams(
@@ -368,7 +531,9 @@ class BooksViewModel(
         val err: String?,
         val checkingLibbyBookId: Long?,
         val isBatchCheckingLibby: Boolean,
+        val isRefreshingMetadata: Boolean,
         val statusMessage: String?,
+        val canUndoDelete: Boolean,
     )
 
     private data class InlineSearchParams(
