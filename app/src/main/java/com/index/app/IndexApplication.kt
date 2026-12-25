@@ -21,6 +21,7 @@ class IndexAppContainer(context: Context, val appScope: CoroutineScope) {
     val safBackupManager: SafBackupManager = SafBackupManager(
         context = context,
         repository = repository,
+        settingsRepository = settingsRepository,
     )
     val dailyAutoBackupScheduler: DailyAutoBackupScheduler = DailyAutoBackupScheduler(
         context = context,
@@ -48,6 +49,7 @@ class IndexApplication : Application() {
         super.onCreate()
         container = IndexAppContainer(this, appScope)
         appScope.launch {
+            container.settingsRepository.migratePlaintextSecretsIfNeeded()
             container.dailyAutoBackupScheduler.syncSchedule()
             container.radarSyncScheduler.syncSchedule()
         }

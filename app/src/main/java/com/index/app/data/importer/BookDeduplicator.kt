@@ -1,7 +1,10 @@
 package com.index.app.data.importer
 
 import com.index.app.data.local.BookEntity
+import com.index.app.data.remote.HttpClientFactory
 import com.index.app.domain.model.BookShelf
+import com.index.app.domain.model.LibraryAvailability
+import kotlinx.serialization.encodeToString
 import java.util.Locale
 
 data class MergedBookPlan(
@@ -134,9 +137,65 @@ object BookDeduplicator {
             notes = notes,
             addedAtEpochMs = group.minOf { it.addedAtEpochMs },
             finishedAtEpochMs = group.mapNotNull { it.finishedAtEpochMs }.maxOrNull(),
+            currentPage = group.mapNotNull { it.currentPage }.maxOrNull(),
+            startedAtEpochMs = group.mapNotNull { it.startedAtEpochMs }.minOrNull(),
+            synopsis = group.firstNotNullOfOrNull { it.synopsis?.takeIf { s -> s.isNotBlank() } },
+            genresJson = mergeStringListJson(group.map { it.genresJson }),
+            tagsJson = mergeStringListJson(group.map { it.tagsJson }),
+            libbyAvailabilityMapJson = mergeLibbyMapJson(group),
+            metadataUpdatedAtEpochMs = group.mapNotNull { it.metadataUpdatedAtEpochMs }.maxOrNull(),
         )
 
         return MergedBookPlan(merged = merged, idsToDelete = idsToDelete)
+    }
+
+    private fun mergeStringListJson(rawLists: List<String?>): String? {
+        val merged = linkedMapOf<String, String>()
+        for (raw in rawLists) {
+            if (raw.isNullOrBlank()) continue
+            val decoded = runCatching {
+                HttpClientFactory.json.decodeFromString<List<String>>(raw)
+            }.getOrDefault(emptyList())
+            for (item in decoded) {
+                val clean = item.trim()
+                if (clean.isNotEmpty()) {
+                    merged.putIfAbsent(clean.lowercase(Locale.ROOT), clean)
+                }
+            }
+        }
+        return if (merged.isEmpty()) null else HttpClientFactory.json.encodeToString(merged.values.toList())
+    }
+
+    private fun mergeLibbyMapJson(group: List<BookEntity>): String? {
+        val merged = mutableMapOf<String, LibraryAvailability>()
+        val sortedByCheckTime = group.sortedBy { it.libbyCheckedAtEpochMs ?: 0L }
+        for (book in sortedByCheckTime) {
+            val mapRaw = book.libbyAvailabilityMapJson
+            if (!mapRaw.isNullOrBlank()) {
+                val decoded = runCatching {
+                    HttpClientFactory.json.decodeFromString<Map<String, LibraryAvailability>>(mapRaw)
+                }.getOrDefault(emptyMap())
+                for ((k, v) in decoded) {
+                    val existing = merged[k]
+                    if (existing == null || v.checkedAtEpochMs >= existing.checkedAtEpochMs) {
+                        merged[k] = v
+                    }
+                }
+            }
+            for (legacyRaw in listOf(book.libbyPinesAvailabilityJson, book.libbyFultonAvailabilityJson)) {
+                if (legacyRaw.isNullOrBlank()) continue
+                val decoded = runCatching {
+                    HttpClientFactory.json.decodeFromString<LibraryAvailability>(legacyRaw)
+                }.getOrNull() ?: continue
+                val key = decoded.libraryKey.trim().lowercase(Locale.ROOT)
+                if (key.isEmpty()) continue
+                val existing = merged[key]
+                if (existing == null || decoded.checkedAtEpochMs >= existing.checkedAtEpochMs) {
+                    merged[key] = decoded
+                }
+            }
+        }
+        return if (merged.isEmpty()) null else HttpClientFactory.json.encodeToString(merged)
     }
 
     private fun shelfPriority(shelf: BookShelf): Int = when (shelf) {

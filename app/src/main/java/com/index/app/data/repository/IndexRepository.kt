@@ -3,6 +3,7 @@ package com.index.app.data.repository
 import android.content.Context
 import android.net.Uri
 import androidx.room.withTransaction
+import com.index.app.data.backup.BackupPreferences
 import com.index.app.data.backup.IndexBackupPayload
 import com.index.app.data.backup.RestoreSummary
 import com.index.app.data.backup.toBackupAuthor
@@ -30,6 +31,7 @@ import com.index.app.data.remote.OverDriveClient
 import com.index.app.data.remote.TmdbClient
 import com.index.app.domain.model.BookSearchResult
 import com.index.app.domain.model.BookShelf
+import com.index.app.domain.model.ConfiguredLibbyLibrary
 import com.index.app.domain.model.LibraryAvailability
 import com.index.app.domain.model.MediaType
 import com.index.app.domain.model.StreamingProvider
@@ -41,6 +43,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import java.net.URLEncoder
+import java.util.Locale
 
 data class LetterboxdRssSyncSummary(
     val entriesParsed: Int,
@@ -128,7 +131,7 @@ class IndexRepository(
                     hardcoverId = hcId,
                     hardcoverSlug = remote.slug,
                     hardcoverUserBookId = remote.userBookId,
-                    finishedAtEpochMs = if (remote.toShelf() == BookShelf.FINISHED) System.currentTimeMillis() else null,
+                    finishedAtEpochMs = null,
                 )
                 val id = bookDao.insert(inserted)
                 localBooks.add(inserted.copy(id = id))
@@ -170,9 +173,114 @@ class IndexRepository(
         "Hardcover synced: $pulled imported, $updatedLocal linked, $pushed pushed."
     }
 
+    suspend fun pushBookToHardcoverIfEnabled(
+        book: BookEntity,
+        rawToken: String,
+        autoSyncEnabled: Boolean,
+    ) {
+        if (!autoSyncEnabled) return
+        val token = HardcoverClient.normalizeToken(rawToken)
+        if (token.isBlank()) return
+        val hcBookId = book.hardcoverId?.toIntOrNull() ?: return
+        runCatching {
+            hardcoverClient.upsertUserBook(token, hcBookId, book.shelf, book.personalRating)
+                .onSuccess { ubId ->
+                    if (ubId != null && book.id > 0L && book.hardcoverUserBookId != ubId) {
+                        val latest = bookDao.getById(book.id) ?: return@onSuccess
+                        bookDao.update(latest.copy(hardcoverUserBookId = ubId))
+                    }
+                }
+        }
+    }
+
+    suspend fun refreshBookMetadata(
+        book: BookEntity,
+        hardcoverToken: String,
+    ): Result<BookEntity> = runCatching {
+        val queries = buildList {
+            book.isbn13?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+            val titleAuthor = listOf(book.title.trim(), book.author.trim())
+                .filter { it.isNotEmpty() }
+                .joinToString(" ")
+            if (titleAuthor.isNotEmpty()) add(titleAuthor)
+        }
+        val baseTitle = BookDeduplicator.normalizeBaseTitle(book.title)
+        var bestMatch: BookSearchResult? = null
+        for (q in queries) {
+            val results = searchBooks(q, hardcoverToken).getOrNull().orEmpty()
+            val match = results.firstOrNull { r ->
+                !book.isbn13.isNullOrBlank() && r.isbn13 == book.isbn13
+            } ?: results.firstOrNull { r ->
+                baseTitle.isNotEmpty() && BookDeduplicator.normalizeBaseTitle(r.title) == baseTitle
+            } ?: results.firstOrNull()
+            if (match != null) {
+                bestMatch = match
+                break
+            }
+        }
+        val now = System.currentTimeMillis()
+        val updated = if (bestMatch != null) {
+            book.copy(
+                coverUrl = book.coverUrl?.takeIf { it.isNotBlank() } ?: bestMatch.coverUrl,
+                pageCount = book.pageCount?.takeIf { it > 0 } ?: bestMatch.pageCount,
+                releaseDate = book.releaseDate?.takeIf { it.isNotBlank() } ?: bestMatch.releaseDate,
+                isbn13 = book.isbn13?.takeIf { it.isNotBlank() } ?: bestMatch.isbn13,
+                seriesName = book.seriesName?.takeIf { it.isNotBlank() } ?: bestMatch.seriesName,
+                seriesPosition = book.seriesPosition ?: bestMatch.seriesPosition,
+                communityRating = book.communityRating ?: bestMatch.communityRating,
+                communityRatingSource = book.communityRatingSource ?: bestMatch.communityRatingSource,
+                hardcoverId = book.hardcoverId?.takeIf { it.isNotBlank() } ?: bestMatch.hardcoverId,
+                hardcoverSlug = book.hardcoverSlug?.takeIf { it.isNotBlank() } ?: bestMatch.hardcoverSlug,
+                synopsis = book.synopsis?.takeIf { it.isNotBlank() } ?: bestMatch.synopsis,
+                genresJson = book.genresJson?.takeIf { it.isNotBlank() } ?: encodeStringList(bestMatch.genres),
+                metadataUpdatedAtEpochMs = now,
+            )
+        } else {
+            book.copy(metadataUpdatedAtEpochMs = now)
+        }
+        bookDao.update(updated)
+        updated
+    }
+
+    suspend fun refreshMissingBookMetadata(
+        hardcoverToken: String,
+        onProgress: (current: Int, total: Int) -> Unit = { _, _ -> },
+    ): Result<BatchRefreshSummary> = runCatching {
+        val candidates = bookDao.getAllSnapshot().filter { book ->
+            book.metadataUpdatedAtEpochMs == null && (
+                book.coverUrl.isNullOrBlank() ||
+                    book.synopsis.isNullOrBlank() ||
+                    book.pageCount == null ||
+                    book.genresJson.isNullOrBlank()
+                )
+        }
+        var updated = 0
+        var failed = 0
+        candidates.forEachIndexed { idx, book ->
+            onProgress(idx + 1, candidates.size)
+            refreshBookMetadata(book, hardcoverToken).fold(
+                onSuccess = { result ->
+                    if (result.coverUrl != book.coverUrl ||
+                        result.synopsis != book.synopsis ||
+                        result.pageCount != book.pageCount ||
+                        result.genresJson != book.genresJson
+                    ) {
+                        updated++
+                    }
+                },
+                onFailure = { failed++ },
+            )
+            if (idx < candidates.lastIndex) delay(200L)
+        }
+        BatchRefreshSummary(
+            checked = candidates.size,
+            updated = updated,
+            failed = failed,
+        )
+    }
+
     suspend fun checkLibbyForActiveBooks(
-        pinesKey: String,
-        fultonKey: String,
+        libraries: List<ConfiguredLibbyLibrary>,
         force: Boolean = false,
         onProgress: (current: Int, total: Int) -> Unit = { _, _ -> },
     ): BatchRefreshSummary {
@@ -186,19 +294,16 @@ class IndexRepository(
             onProgress(idx + 1, targets.size)
             val result = checkBookLibbyAvailability(
                 book = book,
-                pinesKey = pinesKey,
-                fultonKey = fultonKey,
+                libraries = libraries,
                 force = force,
             )
             result.fold(
                 onSuccess = { checked ->
                     if (checked.libbyCheckedAtEpochMs != book.libbyCheckedAtEpochMs) updated++
-                    val pines = decodeLibraryAvailability(checked.libbyPinesAvailabilityJson)
-                    val fulton = decodeLibraryAvailability(checked.libbyFultonAvailabilityJson)
-                    val isAvail = pines?.ebook?.isAvailable == true ||
-                        pines?.audiobook?.isAvailable == true ||
-                        fulton?.ebook?.isAvailable == true ||
-                        fulton?.audiobook?.isAvailable == true
+                    val availMap = resolveLibbyAvailabilityMap(checked, libraries)
+                    val isAvail = availMap.values.any { avail ->
+                        avail.ebook?.isAvailable == true || avail.audiobook?.isAvailable == true
+                    }
                     if (isAvail) availableNow++
                 },
                 onFailure = { failed++ },
@@ -214,10 +319,23 @@ class IndexRepository(
         )
     }
 
-    suspend fun checkBookLibbyAvailability(
-        book: BookEntity,
+    suspend fun checkLibbyForActiveBooks(
         pinesKey: String,
         fultonKey: String,
+        force: Boolean = false,
+        onProgress: (current: Int, total: Int) -> Unit = { _, _ -> },
+    ): BatchRefreshSummary = checkLibbyForActiveBooks(
+        libraries = listOfNotNull(
+            pinesKey.trim().takeIf { it.isNotEmpty() }?.let { ConfiguredLibbyLibrary(it, "PINES") },
+            fultonKey.trim().takeIf { it.isNotEmpty() }?.let { ConfiguredLibbyLibrary(it, "Fulton") },
+        ),
+        force = force,
+        onProgress = onProgress,
+    )
+
+    suspend fun checkBookLibbyAvailability(
+        book: BookEntity,
+        libraries: List<ConfiguredLibbyLibrary>,
         force: Boolean = false,
     ): Result<BookEntity> = runCatching {
         val now = System.currentTimeMillis()
@@ -225,31 +343,34 @@ class IndexRepository(
             return@runCatching book
         }
 
-        val pinesAvail = if (pinesKey.isNotBlank()) {
-            overDriveClient.checkAvailability(
-                libraryKey = pinesKey,
+        val cleanLibs = libraries
+            .map { it.copy(key = it.key.trim().lowercase(Locale.ROOT)) }
+            .filter { it.key.isNotEmpty() }
+            .distinctBy { it.key }
+        if (cleanLibs.isEmpty()) return@runCatching book
+
+        val mergedMap = resolveLibbyAvailabilityMap(book, cleanLibs).toMutableMap()
+        cleanLibs.forEachIndexed { idx, lib ->
+            if (idx > 0) delay(OverDriveClient.THROTTLE_DELAY_MS)
+            val avail = overDriveClient.checkAvailability(
+                libraryKey = lib.key,
                 title = book.title,
                 author = book.author,
                 isbn13 = book.isbn13,
                 nowEpochMs = now,
             ).getOrNull()
-        } else null
-
-        if (pinesKey.isNotBlank() && fultonKey.isNotBlank()) {
-            delay(OverDriveClient.THROTTLE_DELAY_MS)
+            if (avail != null) {
+                mergedMap[lib.key] = avail
+            }
         }
 
-        val fultonAvail = if (fultonKey.isNotBlank()) {
-            overDriveClient.checkAvailability(
-                libraryKey = fultonKey,
-                title = book.title,
-                author = book.author,
-                isbn13 = book.isbn13,
-                nowEpochMs = now,
-            ).getOrNull()
-        } else null
+        val pinesKey = cleanLibs.firstOrNull { it.key == "gadd" }?.key ?: cleanLibs.getOrNull(0)?.key
+        val fultonKey = cleanLibs.firstOrNull { it.key == "afpls" }?.key ?: cleanLibs.getOrNull(1)?.key
+        val pinesAvail = pinesKey?.let { mergedMap[it] }
+        val fultonAvail = fultonKey?.let { mergedMap[it] }
 
         val updated = book.copy(
+            libbyAvailabilityMapJson = if (mergedMap.isNotEmpty()) encodeLibbyAvailabilityMap(mergedMap) else book.libbyAvailabilityMapJson,
             libbyPinesStatus = pinesAvail?.let { OverDriveClient.formatStatusSummary(it) } ?: book.libbyPinesStatus,
             libbyFultonStatus = fultonAvail?.let { OverDriveClient.formatStatusSummary(it) } ?: book.libbyFultonStatus,
             libbyPinesAvailabilityJson = pinesAvail?.let { encodeLibraryAvailability(it) } ?: book.libbyPinesAvailabilityJson,
@@ -259,6 +380,20 @@ class IndexRepository(
         bookDao.update(updated)
         updated
     }
+
+    suspend fun checkBookLibbyAvailability(
+        book: BookEntity,
+        pinesKey: String,
+        fultonKey: String,
+        force: Boolean = false,
+    ): Result<BookEntity> = checkBookLibbyAvailability(
+        book = book,
+        libraries = listOfNotNull(
+            pinesKey.trim().takeIf { it.isNotEmpty() }?.let { ConfiguredLibbyLibrary(it, "PINES") },
+            fultonKey.trim().takeIf { it.isNotEmpty() }?.let { ConfiguredLibbyLibrary(it, "Fulton") },
+        ),
+        force = force,
+    )
 
     suspend fun previewDuplicateBooks(): DuplicateBooksPreview {
         val books = bookDao.getAllSnapshot()
@@ -340,6 +475,8 @@ class IndexRepository(
     }
 
     // --- Movies & TV ---
+
+    fun observeAllWatchItems(): Flow<List<WatchItemEntity>> = watchItemDao.observeAll()
 
     fun observeWatchItems(mediaType: MediaType): Flow<List<WatchItemEntity>> =
         watchItemDao.observeByType(mediaType)
@@ -532,6 +669,8 @@ class IndexRepository(
             item.tmdbId == null ||
                 item.posterUrl.isNullOrBlank() ||
                 item.streamingProvidersJson.isNullOrBlank() ||
+                (item.metadataUpdatedAtEpochMs == null && item.overview.isNullOrBlank()) ||
+                (item.mediaType == MediaType.TV && item.seasonEpisodeCountsJson.isNullOrBlank()) ||
                 (omdbApiKey.isNotBlank() && OmdbClient.shouldRefreshOmdb(item))
         }
 
@@ -605,6 +744,11 @@ class IndexRepository(
             inTheaters = detail.inTheaters,
             nextReleaseDate = detail.nextReleaseDate ?: item.nextReleaseDate,
             metadataUpdatedAtEpochMs = now,
+            overview = detail.overview ?: item.overview,
+            genresJson = encodeStringList(detail.genres) ?: item.genresJson,
+            directorOrCreator = detail.directorOrCreator ?: item.directorOrCreator,
+            trailerUrl = detail.trailerUrl ?: item.trailerUrl,
+            seasonEpisodeCountsJson = encodeIntMap(detail.seasonEpisodeCounts) ?: item.seasonEpisodeCountsJson,
         )
 
         val shouldFetchOmdb = omdbApiKey.isNotBlank() &&
@@ -827,6 +971,11 @@ class IndexRepository(
             addedAtEpochMs = now,
             watchedAtEpochMs = if (shelf == WatchShelf.WATCHED) (watchedAtEpochMs ?: now) else watchedAtEpochMs,
             metadataUpdatedAtEpochMs = if (detail != null) now else null,
+            overview = detail?.overview,
+            genresJson = detail?.genres?.let { encodeStringList(it) },
+            directorOrCreator = detail?.directorOrCreator,
+            trailerUrl = detail?.trailerUrl,
+            seasonEpisodeCountsJson = detail?.seasonEpisodeCounts?.let { encodeIntMap(it) },
         )
     }
 
@@ -865,6 +1014,10 @@ class IndexRepository(
 
     fun observeActiveRadarAlerts(): Flow<List<RadarAlertEntity>> = radarAlertDao.observeActive()
 
+    fun observeActiveRadarAlertCount(): Flow<Int> = radarAlertDao.observeActiveCount()
+
+    fun observeAllRadarAlerts(): Flow<List<RadarAlertEntity>> = radarAlertDao.observeAllIncludingDismissed()
+
     suspend fun getUnnotifiedRadarAlerts(): List<RadarAlertEntity> = radarAlertDao.getUnnotifiedActive()
 
     suspend fun insertRadarAlert(alert: RadarAlertEntity): Long = radarAlertDao.insertIgnore(alert)
@@ -879,13 +1032,17 @@ class IndexRepository(
 
     // --- Backups ---
 
-    suspend fun buildBackupPayload(exportedAtUtc: String): IndexBackupPayload = IndexBackupPayload(
-        schemaVersion = 1,
+    suspend fun buildBackupPayload(
+        exportedAtUtc: String,
+        preferences: BackupPreferences? = null,
+    ): IndexBackupPayload = IndexBackupPayload(
+        schemaVersion = 2,
         app = "Index",
         exportedAtUtc = exportedAtUtc,
         books = bookDao.getAllSnapshot().map { it.toBackupBook() },
         watchItems = watchItemDao.getAllSnapshot().map { it.toBackupWatchItem() },
         followedAuthors = followedAuthorDao.getAllSnapshot().map { it.toBackupAuthor() },
+        preferences = preferences,
     )
 
     suspend fun restoreFromBackup(payload: IndexBackupPayload): RestoreSummary {
@@ -962,6 +1119,61 @@ class IndexRepository(
             return runCatching {
                 HttpClientFactory.json.decodeFromString<LibraryAvailability>(rawJson)
             }.getOrNull()
+        }
+
+        fun encodeLibbyAvailabilityMap(map: Map<String, LibraryAvailability>): String =
+            HttpClientFactory.json.encodeToString(map)
+
+        fun decodeLibbyAvailabilityMap(rawJson: String?): Map<String, LibraryAvailability> {
+            if (rawJson.isNullOrBlank()) return emptyMap()
+            return runCatching {
+                HttpClientFactory.json.decodeFromString<Map<String, LibraryAvailability>>(rawJson)
+            }.getOrDefault(emptyMap())
+        }
+
+        /**
+         * Returns the unified map of libraryKey -> LibraryAvailability, merging the new dynamic
+         * map JSON with legacy PINES/Fulton JSON columns when migrating existing books.
+         */
+        fun resolveLibbyAvailabilityMap(
+            book: BookEntity,
+            libraries: List<ConfiguredLibbyLibrary> = emptyList(),
+        ): Map<String, LibraryAvailability> {
+            val result = decodeLibbyAvailabilityMap(book.libbyAvailabilityMapJson)
+                .mapKeys { it.key.trim().lowercase(Locale.ROOT) }
+                .toMutableMap()
+            listOf(book.libbyPinesAvailabilityJson, book.libbyFultonAvailabilityJson).forEach { raw ->
+                val legacy = decodeLibraryAvailability(raw) ?: return@forEach
+                val key = legacy.libraryKey.trim().lowercase(Locale.ROOT)
+                if (key.isNotEmpty() && key !in result) {
+                    result[key] = legacy
+                }
+            }
+            return result
+        }
+
+        fun encodeStringList(values: List<String>): String? {
+            val clean = values.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            return if (clean.isEmpty()) null else HttpClientFactory.json.encodeToString(clean)
+        }
+
+        fun decodeStringList(rawJson: String?): List<String> {
+            if (rawJson.isNullOrBlank()) return emptyList()
+            return runCatching {
+                HttpClientFactory.json.decodeFromString<List<String>>(rawJson)
+            }.getOrDefault(emptyList())
+        }
+
+        fun encodeIntMap(map: Map<Int, Int>): String? {
+            val clean = map.filterKeys { it > 0 }.filterValues { it > 0 }
+            return if (clean.isEmpty()) null else HttpClientFactory.json.encodeToString(clean)
+        }
+
+        fun decodeIntMap(rawJson: String?): Map<Int, Int> {
+            if (rawJson.isNullOrBlank()) return emptyMap()
+            return runCatching {
+                HttpClientFactory.json.decodeFromString<Map<Int, Int>>(rawJson)
+            }.getOrDefault(emptyMap())
         }
 
         private fun bookKey(title: String, author: String): String =

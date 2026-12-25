@@ -1,6 +1,7 @@
 package com.index.app
 
 import com.index.app.data.backup.BackupJsonCodec
+import com.index.app.data.backup.BackupPreferences
 import com.index.app.data.backup.IndexBackupPayload
 import com.index.app.data.backup.toBackupAuthor
 import com.index.app.data.backup.toBackupBook
@@ -11,10 +12,13 @@ import com.index.app.data.local.FollowedAuthorEntity
 import com.index.app.data.local.WatchItemEntity
 import com.index.app.domain.model.BookFormat
 import com.index.app.domain.model.BookShelf
+import com.index.app.domain.model.ConfiguredLibbyLibrary
 import com.index.app.domain.model.MediaType
+import com.index.app.domain.model.RadarFrequency
 import com.index.app.domain.model.WatchShelf
 import kotlinx.serialization.encodeToString
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -112,5 +116,163 @@ class BackupPayloadTest {
         val decoded = BackupJsonCodec.lenientJson.decodeFromString<IndexBackupPayload>(rawJson)
         assertNull(decoded.books.first().toEntityOrNull())
         assertNull(decoded.watchItems.first().toEntityOrNull())
+    }
+
+    @Test
+    fun roundTripsV2FieldsAndPreferencesWithoutExportingSecrets() {
+        val book = BookEntity(
+            title = "Project Hail Mary",
+            author = "Andy Weir",
+            shelf = BookShelf.READING,
+            preferredFormat = BookFormat.AUDIBLE,
+            hardcoverId = "12345",
+            hardcoverSlug = "project-hail-mary",
+            hardcoverUserBookId = "ub-99",
+            libbyPinesAvailabilityJson = """{"libraryKey":"gadd","checkedAtEpochMs":100}""",
+            libbyFultonAvailabilityJson = """{"libraryKey":"afpls","checkedAtEpochMs":100}""",
+            libbyAvailabilityMapJson = """{"gadd":{"libraryKey":"gadd","checkedAtEpochMs":100}}""",
+            currentPage = 142,
+            startedAtEpochMs = 1_710_000_000_000L,
+            synopsis = "A lone astronaut wakes up with amnesia.",
+            genresJson = """["Sci-Fi","Adventure"]""",
+            tagsJson = """["favorite","buddy-read"]""",
+            metadataUpdatedAtEpochMs = 1_710_100_000_000L,
+        )
+        val show = WatchItemEntity(
+            mediaType = MediaType.TV,
+            tmdbId = 95396,
+            title = "Severance",
+            releaseYear = 2022,
+            shelf = WatchShelf.WATCHING,
+            currentSeason = 2,
+            currentEpisode = 3,
+            letterboxdGuid = "lb-guid-123",
+            nextReleaseDate = "2026-12-30",
+            overview = "Memories surgically divided between work and personal lives.",
+            genresJson = """["Drama","Sci-Fi"]""",
+            directorOrCreator = "Dan Erickson",
+            trailerUrl = "https://www.youtube.com/watch?v=abc123",
+            seasonEpisodeCountsJson = """{"1":9,"2":10}""",
+            tagsJson = """["mind-bending"]""",
+        )
+        val author = FollowedAuthorEntity(
+            name = "Susanna Clarke",
+            latestKnownBookTitle = "Piranesi",
+            latestKnownReleaseDate = "2020-09-15",
+            lastCheckedAtEpochMs = 1_710_200_000_000L,
+        )
+        val prefs = BackupPreferences(
+            selectedStreamingProviderIds = listOf(8, 350),
+            libbyLibraries = listOf(
+                ConfiguredLibbyLibrary("gadd", "PINES (GADD)"),
+                ConfiguredLibbyLibrary("dekalb", "DeKalb County"),
+            ),
+            radarFrequency = RadarFrequency.WEEKLY.name,
+            yearlyBookGoal = 24,
+            yearlyMovieGoal = 50,
+            yearlyTvGoal = 10,
+            useDynamicColor = false,
+        )
+
+        val payload = IndexBackupPayload(
+            schemaVersion = 2,
+            app = "Index",
+            exportedAtUtc = "2026-12-25T12:00:00Z",
+            books = listOf(book.toBackupBook()),
+            watchItems = listOf(show.toBackupWatchItem()),
+            followedAuthors = listOf(author.toBackupAuthor()),
+            preferences = prefs,
+        )
+
+        val encoded = BackupJsonCodec.prettyJson.encodeToString(payload)
+        assertFalse(encoded.contains("tmdb_api_key"))
+        assertFalse(encoded.contains("omdb_api_key"))
+        assertFalse(encoded.contains("hardcover_token"))
+
+        val decoded = BackupJsonCodec.lenientJson.decodeFromString<IndexBackupPayload>(encoded)
+        assertEquals(2, decoded.schemaVersion)
+        assertEquals(prefs, decoded.preferences)
+
+        val restoredBook = decoded.books.first().toEntityOrNull()!!
+        assertEquals("project-hail-mary", restoredBook.hardcoverSlug)
+        assertEquals("ub-99", restoredBook.hardcoverUserBookId)
+        assertEquals(book.libbyPinesAvailabilityJson, restoredBook.libbyPinesAvailabilityJson)
+        assertEquals(book.libbyFultonAvailabilityJson, restoredBook.libbyFultonAvailabilityJson)
+        assertEquals(book.libbyAvailabilityMapJson, restoredBook.libbyAvailabilityMapJson)
+        assertEquals(142, restoredBook.currentPage)
+        assertEquals(1_710_000_000_000L, restoredBook.startedAtEpochMs)
+        assertEquals("A lone astronaut wakes up with amnesia.", restoredBook.synopsis)
+        assertEquals(book.genresJson, restoredBook.genresJson)
+        assertEquals(book.tagsJson, restoredBook.tagsJson)
+        assertEquals(1_710_100_000_000L, restoredBook.metadataUpdatedAtEpochMs)
+
+        val restoredShow = decoded.watchItems.first().toEntityOrNull()!!
+        assertEquals("lb-guid-123", restoredShow.letterboxdGuid)
+        assertEquals("2026-12-30", restoredShow.nextReleaseDate)
+        assertEquals(show.overview, restoredShow.overview)
+        assertEquals(show.genresJson, restoredShow.genresJson)
+        assertEquals("Dan Erickson", restoredShow.directorOrCreator)
+        assertEquals("https://www.youtube.com/watch?v=abc123", restoredShow.trailerUrl)
+        assertEquals(show.seasonEpisodeCountsJson, restoredShow.seasonEpisodeCountsJson)
+        assertEquals(show.tagsJson, restoredShow.tagsJson)
+
+        val restoredAuthor = decoded.followedAuthors.first().toEntityOrNull()!!
+        assertEquals("Piranesi", restoredAuthor.latestKnownBookTitle)
+        assertEquals("2020-09-15", restoredAuthor.latestKnownReleaseDate)
+    }
+
+    @Test
+    fun restoresLegacyV1BackupWithPreviouslyDroppedFields() {
+        val rawV1 = """
+            {
+              "schema_version": 1,
+              "app": "Index",
+              "exported_at_utc": "2026-12-20T15:00:00Z",
+              "books": [
+                {
+                  "title": "Dune",
+                  "author": "Frank Herbert",
+                  "hardcover_slug": "dune",
+                  "hardcover_user_book_id": "hc-ub-1",
+                  "libby_pines_availability_json": "{\"libraryKey\":\"gadd\"}",
+                  "libby_fulton_availability_json": "{\"libraryKey\":\"afpls\"}"
+                }
+              ],
+              "watch_items": [
+                {
+                  "media_type": "MOVIE",
+                  "title": "Arrival",
+                  "letterboxd_guid": "letterboxd-arrival-1",
+                  "next_release_date": "2027-01-05"
+                }
+              ],
+              "followed_authors": [
+                {
+                  "name": "Ted Chiang",
+                  "latest_known_book_title": "Exhalation",
+                  "latest_known_release_date": "2019-05-07"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val decoded = BackupJsonCodec.lenientJson.decodeFromString<IndexBackupPayload>(rawV1)
+        assertNull(decoded.preferences)
+
+        val book = decoded.books.first().toEntityOrNull()!!
+        assertEquals("dune", book.hardcoverSlug)
+        assertEquals("hc-ub-1", book.hardcoverUserBookId)
+        assertEquals("""{"libraryKey":"gadd"}""", book.libbyPinesAvailabilityJson)
+        assertEquals("""{"libraryKey":"afpls"}""", book.libbyFultonAvailabilityJson)
+        assertNull(book.currentPage)
+
+        val movie = decoded.watchItems.first().toEntityOrNull()!!
+        assertEquals("letterboxd-arrival-1", movie.letterboxdGuid)
+        assertEquals("2027-01-05", movie.nextReleaseDate)
+        assertNull(movie.overview)
+
+        val author = decoded.followedAuthors.first().toEntityOrNull()!!
+        assertEquals("Exhalation", author.latestKnownBookTitle)
+        assertEquals("2019-05-07", author.latestKnownReleaseDate)
     }
 }

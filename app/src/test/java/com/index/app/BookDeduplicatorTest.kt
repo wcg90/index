@@ -115,4 +115,44 @@ class BookDeduplicatorTest {
         val popularMerged = BookDeduplicator.mergeGroup(groups.first { it.any { b -> b.id == 5L } }).merged
         assertTrue(popularMerged.title.startsWith("Popular Crime"))
     }
+
+    @Test
+    fun mergesV2FieldsAndLibbyAvailabilityMaps() {
+        val older = BookEntity(
+            id = 1,
+            title = "Hyperion",
+            author = "Dan Simmons",
+            currentPage = 120,
+            startedAtEpochMs = 1_700_000_000_000L,
+            genresJson = """["Sci-Fi","Space Opera"]""",
+            tagsJson = """["classic"]""",
+            libbyPinesAvailabilityJson = """{"libraryKey":"gadd","checkedAtEpochMs":500}""",
+            metadataUpdatedAtEpochMs = 500L,
+        )
+        val newer = BookEntity(
+            id = 2,
+            title = "Hyperion",
+            author = "Dan Simmons",
+            currentPage = 250,
+            startedAtEpochMs = 1_700_500_000_000L,
+            synopsis = "Seven pilgrims travel to the Time Tombs.",
+            genresJson = """["sci-fi","Hugo Winner"]""",
+            tagsJson = """["buddy-read","Classic"]""",
+            libbyAvailabilityMapJson = """{"afpls":{"libraryKey":"afpls","checkedAtEpochMs":900}}""",
+            metadataUpdatedAtEpochMs = 900L,
+        )
+
+        val merged = BookDeduplicator.mergeGroup(listOf(older, newer)).merged
+        assertEquals(250, merged.currentPage)
+        assertEquals(1_700_000_000_000L, merged.startedAtEpochMs)
+        assertEquals("Seven pilgrims travel to the Time Tombs.", merged.synopsis)
+        assertEquals(900L, merged.metadataUpdatedAtEpochMs)
+        assertTrue(merged.genresJson?.contains("Sci-Fi") == true)
+        assertTrue(merged.genresJson?.contains("Space Opera") == true)
+        assertTrue(merged.genresJson?.contains("Hugo Winner") == true)
+        assertTrue(merged.tagsJson?.contains("classic") == true)
+        assertTrue(merged.tagsJson?.contains("buddy-read") == true)
+        assertTrue(merged.libbyAvailabilityMapJson?.contains("gadd") == true)
+        assertTrue(merged.libbyAvailabilityMapJson?.contains("afpls") == true)
+    }
 }

@@ -79,6 +79,8 @@ data class BookSearchResult(
     val openLibraryKey: String? = null,
     val hardcoverId: String? = null,
     val hardcoverSlug: String? = null,
+    val synopsis: String? = null,
+    val genres: List<String> = emptyList(),
 )
 
 data class WatchSearchResult(
@@ -104,6 +106,11 @@ data class WatchMetadataDetail(
     val streamingProviders: List<StreamingProvider> = emptyList(),
     val inTheaters: Boolean = false,
     val nextReleaseDate: String? = null,
+    val overview: String? = null,
+    val genres: List<String> = emptyList(),
+    val directorOrCreator: String? = null,
+    val trailerUrl: String? = null,
+    val seasonEpisodeCounts: Map<Int, Int> = emptyMap(),
 )
 
 data class OmdbRatings(

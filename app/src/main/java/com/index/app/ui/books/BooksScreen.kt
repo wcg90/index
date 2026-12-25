@@ -71,9 +71,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.index.app.data.local.BookEntity
+import com.index.app.data.remote.OverDriveClient
+import com.index.app.data.repository.IndexRepository
 import com.index.app.domain.model.BookFormat
 import com.index.app.domain.model.BookSearchResult
 import com.index.app.domain.model.BookShelf
+import com.index.app.domain.model.ConfiguredLibbyLibrary
 import com.index.app.domain.model.LibrarySearchMatcher
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -263,12 +266,20 @@ fun BooksScreen(
                                 }
                                 val sortedItems = itemsInGroup.sortedBy { it.seriesPosition ?: Double.MAX_VALUE }
                                 items(sortedItems, key = { it.id }) { book ->
-                                    BookCard(book = book, onClick = { selectedBook = book })
+                                    BookCard(
+                                        book = book,
+                                        libbyLibraries = state.libbyLibraries,
+                                        onClick = { selectedBook = book },
+                                    )
                                 }
                             }
                         } else {
                             items(state.filteredBooks, key = { it.id }) { book ->
-                                BookCard(book = book, onClick = { selectedBook = book })
+                                BookCard(
+                                    book = book,
+                                    libbyLibraries = state.libbyLibraries,
+                                    onClick = { selectedBook = book },
+                                )
                             }
                         }
                     }
@@ -344,12 +355,20 @@ fun BooksScreen(
                                 }
                                 val sortedItems = itemsInGroup.sortedBy { it.seriesPosition ?: Double.MAX_VALUE }
                                 items(sortedItems, key = { it.id }) { book ->
-                                    BookCard(book = book, onClick = { selectedBook = book })
+                                    BookCard(
+                                        book = book,
+                                        libbyLibraries = state.libbyLibraries,
+                                        onClick = { selectedBook = book },
+                                    )
                                 }
                             }
                         } else {
                             items(state.filteredBooks, key = { it.id }) { book ->
-                                BookCard(book = book, onClick = { selectedBook = book })
+                                BookCard(
+                                    book = book,
+                                    libbyLibraries = state.libbyLibraries,
+                                    onClick = { selectedBook = book },
+                                )
                             }
                         }
                     } else {
@@ -565,8 +584,7 @@ fun BooksScreen(
         val latest = state.allBooks.firstOrNull { it.id == book.id } ?: book
         BookDetailSheet(
             book = latest,
-            pinesKey = state.pinesKey,
-            fultonKey = state.fultonKey,
+            libbyLibraries = state.libbyLibraries,
             isCheckingLibby = state.checkingLibbyBookId == latest.id,
             onCheckLibby = { viewModel.checkLibby(latest) { selectedBook = it } },
             onDismiss = { selectedBook = null },
@@ -699,6 +717,7 @@ private fun RemoteBookResultCard(
 @Composable
 private fun BookCard(
     book: BookEntity,
+    libbyLibraries: List<ConfiguredLibbyLibrary>,
     onClick: () -> Unit,
 ) {
     ElevatedCard(
@@ -799,10 +818,25 @@ private fun BookCard(
                     }
                 }
 
-                val libbyHint = listOfNotNull(
-                    book.libbyPinesStatus?.takeIf { it.isNotBlank() && it != "Not in catalog" }?.let { "PINES: $it" },
-                    book.libbyFultonStatus?.takeIf { it.isNotBlank() && it != "Not in catalog" }?.let { "Fulton: $it" },
-                ).joinToString(" | ")
+                val availMap = remember(
+                    book.libbyAvailabilityMapJson,
+                    book.libbyPinesAvailabilityJson,
+                    book.libbyFultonAvailabilityJson,
+                ) {
+                    IndexRepository.resolveLibbyAvailabilityMap(book, libbyLibraries)
+                }
+                val libbyHint = if (availMap.isNotEmpty() && libbyLibraries.isNotEmpty()) {
+                    libbyLibraries.mapNotNull { lib ->
+                        val avail = availMap[lib.key.trim().lowercase(Locale.ROOT)] ?: return@mapNotNull null
+                        val status = OverDriveClient.formatStatusSummary(avail)
+                        status.takeIf { it != "Not in catalog" }?.let { "${lib.displayName}: $it" }
+                    }.joinToString(" | ")
+                } else {
+                    listOfNotNull(
+                        book.libbyPinesStatus?.takeIf { it.isNotBlank() && it != "Not in catalog" }?.let { "PINES: $it" },
+                        book.libbyFultonStatus?.takeIf { it.isNotBlank() && it != "Not in catalog" }?.let { "Fulton: $it" },
+                    ).joinToString(" | ")
+                }
                 if (libbyHint.isNotEmpty()) {
                     Spacer(Modifier.height(4.dp))
                     Text(

@@ -22,6 +22,8 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -51,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.index.app.data.backup.SafBackupManager
 import com.index.app.data.radar.RadarNotificationHelper
+import com.index.app.domain.model.RadarFrequency
 import com.index.app.domain.model.StreamingCatalog
 import java.time.Instant
 import java.time.LocalDate
@@ -74,8 +77,8 @@ fun SettingsScreen(
     var showOmdb by remember { mutableStateOf(false) }
     var showHardcover by remember { mutableStateOf(false) }
     var letterboxdUsername by remember { mutableStateOf(settings.letterboxdUsername) }
-    var pinesKey by remember { mutableStateOf(settings.libbyPinesKey) }
-    var fultonKey by remember { mutableStateOf(settings.libbyFultonKey) }
+    var newLibName by remember { mutableStateOf("") }
+    var newLibKey by remember { mutableStateOf("") }
 
     LaunchedEffect(settings.tmdbApiKey) {
         if (tmdbState.text.toString() != settings.tmdbApiKey) {
@@ -94,10 +97,6 @@ fun SettingsScreen(
     }
     LaunchedEffect(settings.letterboxdUsername) {
         letterboxdUsername = settings.letterboxdUsername
-    }
-    LaunchedEffect(settings.libbyPinesKey, settings.libbyFultonKey) {
-        pinesKey = settings.libbyPinesKey
-        fultonKey = settings.libbyFultonKey
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -249,11 +248,53 @@ fun SettingsScreen(
                     Text("Backfill TMDB/OMDb")
                 }
                 OutlinedButton(
-                    onClick = viewModel::checkLibbyForUpNext,
+                    onClick = viewModel::refreshMissingBookMetadata,
                     enabled = !state.isBusy,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text("Check Libby")
+                    Text("Backfill Books")
+                }
+            }
+            OutlinedButton(
+                onClick = viewModel::checkLibbyForUpNext,
+                enabled = !state.isBusy && settings.libbyLibraries.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Check Libby (${settings.libbyLibraries.size} libraries)")
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Hardcover Auto-Sync", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = "Push book edits & sync two-way during Radar",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = settings.hardcoverAutoSync,
+                    enabled = settings.hardcoverToken.isNotBlank(),
+                    onCheckedChange = viewModel::setHardcoverAutoSync,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Radar Frequency", style = MaterialTheme.typography.titleSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    RadarFrequency.entries.forEach { freq ->
+                        FilterChip(
+                            selected = settings.radarFrequency == freq,
+                            onClick = { viewModel.setRadarFrequency(freq) },
+                            label = { Text(freq.displayName) },
+                        )
+                    }
                 }
             }
             settings.lastLetterboxdSyncAt?.let { ts ->
@@ -271,7 +312,7 @@ fun SettingsScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Weekly Radar Notifications", style = MaterialTheme.typography.titleSmall)
+                    Text("Radar Notifications", style = MaterialTheme.typography.titleSmall)
                     Text(
                         text = "Grouped summary for Libby, streaming drops, and releases",
                         style = MaterialTheme.typography.bodySmall,
@@ -314,27 +355,75 @@ fun SettingsScreen(
             }
         }
 
-        // OverDrive / Libby library keys
+        // OverDrive / Libby libraries (dynamic)
         SettingsCard(title = "Libby / OverDrive Libraries") {
-            OutlinedTextField(
-                value = pinesKey,
-                onValueChange = { pinesKey = it },
-                label = { Text("Georgia Download Destination (PINES) key") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+            Text(
+                text = "Configure any OverDrive library keys (from libbyapp.com/library/<key>).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            OutlinedTextField(
-                value = fultonKey,
-                onValueChange = { fultonKey = it },
-                label = { Text("Fulton County Library System key") },
-                singleLine = true,
+            if (settings.libbyLibraries.isEmpty()) {
+                Text(
+                    text = "No libraries configured yet.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                settings.libbyLibraries.forEach { lib ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(lib.displayName, style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = "Key: ${lib.key}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        IconButton(onClick = { viewModel.removeLibbyLibrary(lib.key) }) {
+                            Icon(
+                                imageVector = Icons.Filled.Delete,
+                                contentDescription = "Remove ${lib.displayName}",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-            )
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = newLibName,
+                    onValueChange = { newLibName = it },
+                    label = { Text("Display Name") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1.3f),
+                )
+                OutlinedTextField(
+                    value = newLibKey,
+                    onValueChange = { newLibKey = it },
+                    label = { Text("Key") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+            }
             Button(
-                onClick = { viewModel.saveLibraryKeys(pinesKey, fultonKey) },
+                onClick = {
+                    viewModel.addLibbyLibrary(newLibName, newLibKey)
+                    newLibName = ""
+                    newLibKey = ""
+                },
+                enabled = newLibKey.isNotBlank(),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Save Library Keys")
+                Icon(Icons.Filled.Add, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text("Add Library")
             }
         }
 

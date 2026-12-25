@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.index.app.data.preferences.SettingsRepository
 import com.index.app.data.repository.IndexRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -21,6 +22,7 @@ data class ExportResult(
 class SafBackupManager(
     private val context: Context,
     private val repository: IndexRepository,
+    private val settingsRepository: SettingsRepository? = null,
 ) {
     companion object {
         const val DEFAULT_AUTO_BACKUP_FILENAME = "index-auto-backup.json"
@@ -78,7 +80,18 @@ class SafBackupManager(
     suspend fun exportToUri(uri: Uri): Result<ExportResult> = withContext(Dispatchers.IO) {
         runCatching {
             val exportedAtUtc = Instant.now().toString()
-            val payload = repository.buildBackupPayload(exportedAtUtc)
+            val backupPrefs = settingsRepository?.getSnapshot()?.let { s ->
+                BackupPreferences(
+                    selectedStreamingProviderIds = s.selectedStreamingProviderIds.sorted(),
+                    libbyLibraries = s.libbyLibraries,
+                    radarFrequency = s.radarFrequency.name,
+                    yearlyBookGoal = s.yearlyBookGoal,
+                    yearlyMovieGoal = s.yearlyMovieGoal,
+                    yearlyTvGoal = s.yearlyTvGoal,
+                    useDynamicColor = s.useDynamicColor,
+                )
+            }
+            val payload = repository.buildBackupPayload(exportedAtUtc, backupPrefs)
             val json = BackupJsonCodec.prettyJson.encodeToString(payload)
 
             val (stream, needsManualTruncate) = openWriteStream(uri)
@@ -106,7 +119,11 @@ class SafBackupManager(
             } ?: error("Unable to read selected backup file.")
 
             val payload = BackupJsonCodec.lenientJson.decodeFromString<IndexBackupPayload>(rawJson)
-            repository.restoreFromBackup(payload)
+            val summary = repository.restoreFromBackup(payload)
+            payload.preferences?.let { prefs ->
+                settingsRepository?.applyRestoredPreferences(prefs)
+            }
+            summary
         }
     }
 

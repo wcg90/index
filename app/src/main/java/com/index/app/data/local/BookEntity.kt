@@ -42,4 +42,11 @@ data class BookEntity(
     val notes: String? = null,
     val addedAtEpochMs: Long = System.currentTimeMillis(),
     val finishedAtEpochMs: Long? = null,
+    val currentPage: Int? = null,
+    val startedAtEpochMs: Long? = null,
+    val synopsis: String? = null,
+    val genresJson: String? = null,
+    val tagsJson: String? = null,
+    val libbyAvailabilityMapJson: String? = null,
+    val metadataUpdatedAtEpochMs: Long? = null,
 )

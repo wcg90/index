@@ -11,6 +11,7 @@ import com.index.app.data.repository.IndexRepository
 import com.index.app.domain.model.BookFormat
 import com.index.app.domain.model.BookSearchResult
 import com.index.app.domain.model.BookShelf
+import com.index.app.domain.model.ConfiguredLibbyLibrary
 import com.index.app.domain.model.LibrarySearchMatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -50,8 +51,7 @@ data class BooksUiState(
     val checkingLibbyBookId: Long? = null,
     val isBatchCheckingLibby: Boolean = false,
     val statusMessage: String? = null,
-    val pinesKey: String = "gadd",
-    val fultonKey: String = "afpls",
+    val libbyLibraries: List<ConfiguredLibbyLibrary> = ConfiguredLibbyLibrary.DEFAULT_LIBRARIES,
 )
 
 class BooksViewModel(
@@ -154,8 +154,7 @@ class BooksViewModel(
             checkingLibbyBookId = remote.checkingLibbyBookId,
             isBatchCheckingLibby = remote.isBatchCheckingLibby,
             statusMessage = remote.statusMessage,
-            pinesKey = settings.libbyPinesKey,
-            fultonKey = settings.libbyFultonKey,
+            libbyLibraries = settings.libbyLibraries,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BooksUiState())
 
@@ -256,25 +255,37 @@ class BooksViewModel(
                 statusMessage.value = "${existing.title} is already in your library (${existing.shelf.displayName})."
                 return@launch
             }
-            repository.saveBook(
-                BookEntity(
-                    title = result.title,
-                    author = BookDeduplicator.normalizeAuthor(result.author),
-                    seriesName = result.seriesName,
-                    seriesPosition = result.seriesPosition,
-                    isbn13 = result.isbn13,
-                    coverUrl = result.coverUrl,
-                    pageCount = result.pageCount,
-                    releaseDate = result.releaseDate,
-                    shelf = shelf,
-                    preferredFormat = format,
-                    communityRating = result.communityRating,
-                    communityRatingSource = result.communityRatingSource,
-                    hardcoverId = result.hardcoverId,
-                    hardcoverSlug = result.hardcoverSlug,
-                    finishedAtEpochMs = if (shelf == BookShelf.FINISHED) System.currentTimeMillis() else null,
-                ),
+            val settings = settingsRepository.getSnapshot()
+            val newBook = BookEntity(
+                title = result.title,
+                author = BookDeduplicator.normalizeAuthor(result.author),
+                seriesName = result.seriesName,
+                seriesPosition = result.seriesPosition,
+                isbn13 = result.isbn13,
+                coverUrl = result.coverUrl,
+                pageCount = result.pageCount,
+                releaseDate = result.releaseDate,
+                shelf = shelf,
+                preferredFormat = format,
+                communityRating = result.communityRating,
+                communityRatingSource = result.communityRatingSource,
+                hardcoverId = result.hardcoverId,
+                hardcoverSlug = result.hardcoverSlug,
+                synopsis = result.synopsis,
+                genresJson = IndexRepository.encodeStringList(result.genres),
+                finishedAtEpochMs = if (shelf == BookShelf.FINISHED) System.currentTimeMillis() else null,
+                metadataUpdatedAtEpochMs = System.currentTimeMillis(),
             )
+            val savedId = repository.saveBook(newBook)
+            if (settings.hardcoverAutoSync && !newBook.hardcoverId.isNullOrBlank()) {
+                launch {
+                    repository.pushBookToHardcoverIfEnabled(
+                        book = newBook.copy(id = savedId),
+                        rawToken = settings.hardcoverToken,
+                        autoSyncEnabled = settings.hardcoverAutoSync,
+                    )
+                }
+            }
             statusMessage.value = "Added ${result.title} to ${shelf.displayName}"
         }
     }
@@ -285,8 +296,7 @@ class BooksViewModel(
             val settings = settingsRepository.getSnapshot()
             repository.checkBookLibbyAvailability(
                 book = book,
-                pinesKey = settings.libbyPinesKey,
-                fultonKey = settings.libbyFultonKey,
+                libraries = settings.libbyLibraries,
                 force = true,
             ).onSuccess { updated ->
                 onUpdated(updated)
@@ -302,8 +312,7 @@ class BooksViewModel(
             statusMessage.value = "Checking Libby for Reading / Up Next…"
             val settings = settingsRepository.getSnapshot()
             val summary = repository.checkLibbyForActiveBooks(
-                pinesKey = settings.libbyPinesKey,
-                fultonKey = settings.libbyFultonKey,
+                libraries = settings.libbyLibraries,
                 force = false,
             )
             statusMessage.value = if (summary.checked == 0) {
@@ -322,9 +331,20 @@ class BooksViewModel(
             } else {
                 book.finishedAtEpochMs
             }
-            repository.saveBook(book.copy(finishedAtEpochMs = finishedAt))
+            val toSave = book.copy(finishedAtEpochMs = finishedAt)
+            val savedId = repository.saveBook(toSave)
             if (book.id == 0L) {
                 statusMessage.value = "Added ${book.title} to ${book.shelf.displayName}"
+            }
+            val settings = settingsRepository.getSnapshot()
+            if (settings.hardcoverAutoSync && !toSave.hardcoverId.isNullOrBlank()) {
+                launch {
+                    repository.pushBookToHardcoverIfEnabled(
+                        book = toSave.copy(id = savedId),
+                        rawToken = settings.hardcoverToken,
+                        autoSyncEnabled = settings.hardcoverAutoSync,
+                    )
+                }
             }
         }
     }

@@ -5,7 +5,9 @@ import com.index.app.data.local.FollowedAuthorEntity
 import com.index.app.data.local.WatchItemEntity
 import com.index.app.domain.model.BookFormat
 import com.index.app.domain.model.BookShelf
+import com.index.app.domain.model.ConfiguredLibbyLibrary
 import com.index.app.domain.model.MediaType
+import com.index.app.domain.model.RadarFrequency
 import com.index.app.domain.model.WatchShelf
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -60,6 +62,13 @@ data class BackupBook(
     val notes: String? = null,
     @SerialName("added_at_epoch_ms") val addedAtEpochMs: Long = 0L,
     @SerialName("finished_at_epoch_ms") val finishedAtEpochMs: Long? = null,
+    @SerialName("current_page") val currentPage: Int? = null,
+    @SerialName("started_at_epoch_ms") val startedAtEpochMs: Long? = null,
+    val synopsis: String? = null,
+    @SerialName("genres_json") val genresJson: String? = null,
+    @SerialName("tags_json") val tagsJson: String? = null,
+    @SerialName("libby_availability_map_json") val libbyAvailabilityMapJson: String? = null,
+    @SerialName("metadata_updated_at_epoch_ms") val metadataUpdatedAtEpochMs: Long? = null,
 )
 
 @Serializable
@@ -89,6 +98,12 @@ data class BackupWatchItem(
     @SerialName("added_at_epoch_ms") val addedAtEpochMs: Long = 0L,
     @SerialName("watched_at_epoch_ms") val watchedAtEpochMs: Long? = null,
     @SerialName("metadata_updated_at_epoch_ms") val metadataUpdatedAtEpochMs: Long? = null,
+    val overview: String? = null,
+    @SerialName("genres_json") val genresJson: String? = null,
+    @SerialName("director_or_creator") val directorOrCreator: String? = null,
+    @SerialName("trailer_url") val trailerUrl: String? = null,
+    @SerialName("season_episode_counts_json") val seasonEpisodeCountsJson: String? = null,
+    @SerialName("tags_json") val tagsJson: String? = null,
 )
 
 @Serializable
@@ -102,13 +117,25 @@ data class BackupFollowedAuthor(
 )
 
 @Serializable
+data class BackupPreferences(
+    @SerialName("selected_streaming_provider_ids") val selectedStreamingProviderIds: List<Int> = emptyList(),
+    @SerialName("libby_libraries") val libbyLibraries: List<ConfiguredLibbyLibrary> = emptyList(),
+    @SerialName("radar_frequency") val radarFrequency: String? = RadarFrequency.DAILY.name,
+    @SerialName("yearly_book_goal") val yearlyBookGoal: Int = 0,
+    @SerialName("yearly_movie_goal") val yearlyMovieGoal: Int = 0,
+    @SerialName("yearly_tv_goal") val yearlyTvGoal: Int = 0,
+    @SerialName("use_dynamic_color") val useDynamicColor: Boolean = true,
+)
+
+@Serializable
 data class IndexBackupPayload(
-    @SerialName("schema_version") val schemaVersion: Int = 1,
+    @SerialName("schema_version") val schemaVersion: Int = 2,
     val app: String = "Index",
     @SerialName("exported_at_utc") val exportedAtUtc: String,
     val books: List<BackupBook> = emptyList(),
     @SerialName("watch_items") val watchItems: List<BackupWatchItem> = emptyList(),
     @SerialName("followed_authors") val followedAuthors: List<BackupFollowedAuthor> = emptyList(),
+    val preferences: BackupPreferences? = null,
 )
 
 fun BookEntity.toBackupBook(): BackupBook = BackupBook(
@@ -136,6 +163,13 @@ fun BookEntity.toBackupBook(): BackupBook = BackupBook(
     notes = notes,
     addedAtEpochMs = addedAtEpochMs,
     finishedAtEpochMs = finishedAtEpochMs,
+    currentPage = currentPage,
+    startedAtEpochMs = startedAtEpochMs,
+    synopsis = synopsis,
+    genresJson = genresJson,
+    tagsJson = tagsJson,
+    libbyAvailabilityMapJson = libbyAvailabilityMapJson,
+    metadataUpdatedAtEpochMs = metadataUpdatedAtEpochMs,
 )
 
 fun BackupBook.toEntityOrNull(): BookEntity? {
@@ -157,12 +191,23 @@ fun BackupBook.toEntityOrNull(): BookEntity? {
         communityRating = communityRating,
         communityRatingSource = communityRatingSource,
         hardcoverId = hardcoverId,
+        hardcoverSlug = hardcoverSlug,
+        hardcoverUserBookId = hardcoverUserBookId,
         libbyPinesStatus = libbyPinesStatus,
         libbyFultonStatus = libbyFultonStatus,
+        libbyPinesAvailabilityJson = libbyPinesAvailabilityJson,
+        libbyFultonAvailabilityJson = libbyFultonAvailabilityJson,
         libbyCheckedAtEpochMs = libbyCheckedAtEpochMs,
         notes = notes,
         addedAtEpochMs = if (addedAtEpochMs > 0L) addedAtEpochMs else System.currentTimeMillis(),
         finishedAtEpochMs = finishedAtEpochMs,
+        currentPage = currentPage,
+        startedAtEpochMs = startedAtEpochMs,
+        synopsis = synopsis,
+        genresJson = genresJson,
+        tagsJson = tagsJson,
+        libbyAvailabilityMapJson = libbyAvailabilityMapJson,
+        metadataUpdatedAtEpochMs = metadataUpdatedAtEpochMs,
     )
 }
 
@@ -192,6 +237,12 @@ fun WatchItemEntity.toBackupWatchItem(): BackupWatchItem = BackupWatchItem(
     addedAtEpochMs = addedAtEpochMs,
     watchedAtEpochMs = watchedAtEpochMs,
     metadataUpdatedAtEpochMs = metadataUpdatedAtEpochMs,
+    overview = overview,
+    genresJson = genresJson,
+    directorOrCreator = directorOrCreator,
+    trailerUrl = trailerUrl,
+    seasonEpisodeCountsJson = seasonEpisodeCountsJson,
+    tagsJson = tagsJson,
 )
 
 fun BackupWatchItem.toEntityOrNull(): WatchItemEntity? {
@@ -218,10 +269,18 @@ fun BackupWatchItem.toEntityOrNull(): WatchItemEntity? {
         streamingProvidersJson = streamingProvidersJson,
         inTheaters = inTheaters,
         onGoogleTv = onGoogleTv,
+        letterboxdGuid = letterboxdGuid,
+        nextReleaseDate = nextReleaseDate,
         notes = notes,
         addedAtEpochMs = if (addedAtEpochMs > 0L) addedAtEpochMs else System.currentTimeMillis(),
         watchedAtEpochMs = watchedAtEpochMs,
         metadataUpdatedAtEpochMs = metadataUpdatedAtEpochMs,
+        overview = overview,
+        genresJson = genresJson,
+        directorOrCreator = directorOrCreator,
+        trailerUrl = trailerUrl,
+        seasonEpisodeCountsJson = seasonEpisodeCountsJson,
+        tagsJson = tagsJson,
     )
 }
 
@@ -240,6 +299,8 @@ fun BackupFollowedAuthor.toEntityOrNull(): FollowedAuthorEntity? {
         name = name.trim(),
         hardcoverAuthorId = hardcoverAuthorId,
         openLibraryKey = openLibraryKey,
+        latestKnownBookTitle = latestKnownBookTitle,
+        latestKnownReleaseDate = latestKnownReleaseDate,
         lastCheckedAtEpochMs = lastCheckedAtEpochMs,
     )
 }

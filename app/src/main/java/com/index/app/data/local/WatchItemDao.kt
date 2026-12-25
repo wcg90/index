@@ -11,6 +11,9 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface WatchItemDao {
+    @Query("SELECT * FROM watch_items ORDER BY addedAtEpochMs DESC")
+    fun observeAll(): Flow<List<WatchItemEntity>>
+
     @Query("SELECT * FROM watch_items WHERE mediaType = :mediaType ORDER BY addedAtEpochMs DESC")
     fun observeByType(mediaType: MediaType): Flow<List<WatchItemEntity>>
 

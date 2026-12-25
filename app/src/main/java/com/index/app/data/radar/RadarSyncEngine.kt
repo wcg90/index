@@ -4,10 +4,12 @@ import android.content.Context
 import com.index.app.data.local.RadarAlertEntity
 import com.index.app.data.preferences.SettingsRepository
 import com.index.app.data.remote.LibbyLinks
+import com.index.app.data.remote.OverDriveClient
 import com.index.app.data.repository.IndexRepository
 import com.index.app.domain.model.BookShelf
 import com.index.app.domain.model.LibraryAvailability
 import com.index.app.domain.model.MediaType
+import com.index.app.domain.model.RadarAlertTargetKind
 import com.index.app.domain.model.RadarAlertType
 import com.index.app.domain.model.WatchShelf
 import kotlinx.coroutines.delay
@@ -17,6 +19,7 @@ data class RadarSyncResult(
     val newAlerts: Int,
     val letterboxdImported: Int,
     val letterboxdUpdated: Int,
+    val hardcoverSynced: Boolean = false,
 )
 
 class RadarSyncEngine(
@@ -30,63 +33,64 @@ class RadarSyncEngine(
         var newAlerts = 0
         var lbImported = 0
         var lbUpdated = 0
+        var hcSynced = false
 
-        // 1. Check Libby availability for UP_NEXT / BACKLOG books (respecting 24h TTL + throttling)
+        // 1. Check Libby availability for UP_NEXT / BACKLOG books (stalest-first rotation, 24h TTL + throttling)
+        val libraries = settings.libbyLibraries
         val booksToCheck = repository.getAllBooksSnapshot()
             .filter { it.shelf == BookShelf.UP_NEXT || it.shelf == BookShelf.BACKLOG }
-            .take(15)
+            .sortedBy { it.libbyCheckedAtEpochMs ?: 0L }
+            .take(MAX_BOOKS_PER_SYNC)
 
-        for (book in booksToCheck) {
-            val prevPines = IndexRepository.decodeLibraryAvailability(book.libbyPinesAvailabilityJson)
-            val prevFulton = IndexRepository.decodeLibraryAvailability(book.libbyFultonAvailabilityJson)
-            val checked = repository.checkBookLibbyAvailability(
-                book = book,
-                pinesKey = settings.libbyPinesKey,
-                fultonKey = settings.libbyFultonKey,
-                force = false,
-            ).getOrNull() ?: continue
+        if (libraries.isNotEmpty()) {
+            for (book in booksToCheck) {
+                val prevMap = IndexRepository.resolveLibbyAvailabilityMap(book, libraries)
+                val checked = repository.checkBookLibbyAvailability(
+                    book = book,
+                    libraries = libraries,
+                    force = false,
+                ).getOrNull() ?: continue
 
-            val newPines = IndexRepository.decodeLibraryAvailability(checked.libbyPinesAvailabilityJson)
-            val newFulton = IndexRepository.decodeLibraryAvailability(checked.libbyFultonAvailabilityJson)
-
-            if (becameAvailable(prevPines, newPines)) {
-                val id = newPines?.ebook?.takeIf { it.isAvailable }?.overdriveId
-                    ?: newPines?.audiobook?.takeIf { it.isAvailable }?.overdriveId
-                val inserted = repository.insertRadarAlert(
-                    RadarAlertEntity(
-                        alertKey = "libby:${settings.libbyPinesKey}:${book.id}",
-                        type = RadarAlertType.LIBBY_AVAILABLE,
-                        title = book.title,
-                        message = "Available at PINES (${checked.libbyPinesStatus})",
-                        actionUrl = id?.let { LibbyLinks.titleUrl(settings.libbyPinesKey, it) },
-                        createdAtEpochMs = now,
-                    ),
-                )
-                if (inserted > 0) newAlerts++
+                val newMap = IndexRepository.resolveLibbyAvailabilityMap(checked, libraries)
+                for (lib in libraries) {
+                    val key = lib.key.trim().lowercase()
+                    val prevAvail = prevMap[key]
+                    val nextAvail = newMap[key]
+                    if (becameAvailable(prevAvail, nextAvail)) {
+                        val id = nextAvail?.ebook?.takeIf { it.isAvailable }?.overdriveId
+                            ?: nextAvail?.audiobook?.takeIf { it.isAvailable }?.overdriveId
+                        val summary = nextAvail?.let { OverDriveClient.formatStatusSummary(it) } ?: "Available"
+                        val inserted = repository.insertRadarAlert(
+                            RadarAlertEntity(
+                                alertKey = "libby:$key:${book.id}",
+                                type = RadarAlertType.LIBBY_AVAILABLE,
+                                title = book.title,
+                                message = "Available at ${lib.displayName} ($summary)",
+                                actionUrl = id?.let { LibbyLinks.titleUrl(key, it) },
+                                createdAtEpochMs = now,
+                                targetKind = RadarAlertTargetKind.BOOK,
+                                targetItemId = book.id,
+                            ),
+                        )
+                        if (inserted > 0) newAlerts++
+                    }
+                }
+                delay(200L)
             }
-            if (becameAvailable(prevFulton, newFulton)) {
-                val id = newFulton?.ebook?.takeIf { it.isAvailable }?.overdriveId
-                    ?: newFulton?.audiobook?.takeIf { it.isAvailable }?.overdriveId
-                val inserted = repository.insertRadarAlert(
-                    RadarAlertEntity(
-                        alertKey = "libby:${settings.libbyFultonKey}:${book.id}",
-                        type = RadarAlertType.LIBBY_AVAILABLE,
-                        title = book.title,
-                        message = "Available at Fulton (${checked.libbyFultonStatus})",
-                        actionUrl = id?.let { LibbyLinks.titleUrl(settings.libbyFultonKey, it) },
-                        createdAtEpochMs = now,
-                    ),
-                )
-                if (inserted > 0) newAlerts++
-            }
-            delay(200L)
         }
 
-        // 2. Refresh watchlist movies/TV for subscribed streaming drops & upcoming air dates
+        // 2. Refresh watchlist movies/TV (stalest-first rotation) for streaming drops & upcoming air dates
         if (settings.tmdbApiKey.isNotBlank()) {
             val watchItems = repository.getAllWatchItemsSnapshot()
-                .filter { it.tmdbId != null && (it.shelf == WatchShelf.WATCHLIST || it.shelf == WatchShelf.UP_NEXT || it.shelf == WatchShelf.WATCHING) }
-                .take(20)
+                .filter {
+                    it.tmdbId != null && (
+                        it.shelf == WatchShelf.WATCHLIST ||
+                            it.shelf == WatchShelf.UP_NEXT ||
+                            it.shelf == WatchShelf.WATCHING
+                        )
+                }
+                .sortedBy { it.metadataUpdatedAtEpochMs ?: 0L }
+                .take(MAX_WATCH_PER_SYNC)
 
             for (item in watchItems) {
                 val prevProviders = IndexRepository.decodeProviders(item.streamingProvidersJson)
@@ -112,6 +116,8 @@ class RadarSyncEngine(
                             message = "Now streaming on $names",
                             actionUrl = IndexRepository.googleTvSearchUrl(item.title, item.releaseYear),
                             createdAtEpochMs = now,
+                            targetKind = item.mediaType.name,
+                            targetItemId = item.id,
                         ),
                     )
                     if (inserted > 0) newAlerts++
@@ -130,6 +136,8 @@ class RadarSyncEngine(
                                 title = item.title,
                                 message = "$label on $nextDate",
                                 createdAtEpochMs = now,
+                                targetKind = item.mediaType.name,
+                                targetItemId = item.id,
                             ),
                         )
                         if (inserted > 0) newAlerts++
@@ -187,6 +195,13 @@ class RadarSyncEngine(
             }
         }
 
+        // 5. Hardcover two-way auto-sync (optional, when enabled)
+        if (settings.hardcoverAutoSync && settings.hardcoverToken.isNotBlank()) {
+            repository.syncHardcoverTwoWay(settings.hardcoverToken).onSuccess {
+                hcSynced = true
+            }
+        }
+
         settingsRepository.recordRadarSyncTimestamp(now)
 
         if (notifyIfEnabled && settings.radarAlertsEnabled) {
@@ -201,6 +216,7 @@ class RadarSyncEngine(
             newAlerts = newAlerts,
             letterboxdImported = lbImported,
             letterboxdUpdated = lbUpdated,
+            hardcoverSynced = hcSynced,
         )
     }
 
@@ -214,5 +230,10 @@ class RadarSyncEngine(
         val audioNow = next.audiobook?.isAvailable == true
         val audioWas = prev?.audiobook?.isAvailable == true
         return (ebookNow && !ebookWas) || (audioNow && !audioWas)
+    }
+
+    companion object {
+        const val MAX_BOOKS_PER_SYNC = 20
+        const val MAX_WATCH_PER_SYNC = 25
     }
 }

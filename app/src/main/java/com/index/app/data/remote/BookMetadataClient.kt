@@ -42,7 +42,7 @@ class BookMetadataClient(
             .addQueryParameter("limit", "12")
             .addQueryParameter(
                 "fields",
-                "key,title,author_name,first_publish_year,isbn,cover_i,number_of_pages_median,ratings_average",
+                "key,title,author_name,first_publish_year,isbn,cover_i,number_of_pages_median,ratings_average,subject",
             )
             .build()
 
@@ -61,6 +61,10 @@ class BookMetadataClient(
             val pages = obj["number_of_pages_median"].intOrNullSafe()?.takeIf { it > 0 }
             val year = obj["first_publish_year"].intOrNullSafe()?.toString()
             val rating = obj["ratings_average"].doubleOrNullSafe()?.takeIf { it > 0.0 }
+            val genres = obj["subject"].arrOrNull().orEmpty()
+                .mapNotNull { it.strOrNull()?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                .distinct()
+                .take(5)
 
             BookSearchResult(
                 title = title,
@@ -72,6 +76,7 @@ class BookMetadataClient(
                 communityRating = rating,
                 communityRatingSource = if (rating != null) "Open Library" else null,
                 openLibraryKey = obj["key"].strOrNull(),
+                genres = genres,
             )
         }
     }
@@ -95,6 +100,11 @@ class BookMetadataClient(
             val thumbnail = info["imageLinks"].objOrNull()?.get("thumbnail").strOrNull()
                 ?.replace("http://", "https://")
             val rating = info["averageRating"].doubleOrNullSafe()?.takeIf { it > 0.0 }
+            val synopsis = info["description"].strOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+            val genres = info["categories"].arrOrNull().orEmpty()
+                .mapNotNull { it.strOrNull()?.trim()?.takeIf { g -> g.isNotEmpty() } }
+                .distinct()
+                .take(5)
 
             BookSearchResult(
                 title = title,
@@ -105,6 +115,8 @@ class BookMetadataClient(
                 releaseDate = info["publishedDate"].strOrNull(),
                 communityRating = rating,
                 communityRatingSource = if (rating != null) "Google Books" else null,
+                synopsis = synopsis,
+                genres = genres,
             )
         }
     }

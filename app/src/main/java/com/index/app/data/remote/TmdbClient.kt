@@ -110,40 +110,14 @@ class TmdbClient(
         runCatching {
             require(apiKey.isNotBlank()) { "TMDB API key is missing" }
             val url = "$baseUrl/movie/$tmdbId".toHttpUrl().newBuilder()
-                .addQueryParameter("append_to_response", "external_ids,watch/providers,release_dates")
+                .addQueryParameter("append_to_response", "external_ids,watch/providers,release_dates,credits,videos")
                 .addQueryParameter("language", "en-US")
                 .applyAuthParam(apiKey)
                 .build()
 
             val obj = json.parseToJsonElement(execute(url, apiKey)).objOrNull()
                 ?: error("TMDB returned unexpected movie response")
-            val title = obj["title"].strOrNull() ?: ""
-            val releaseDate = obj["release_date"].strOrNull()
-            val releaseYear = releaseDate?.take(4)?.toIntOrNull()
-            val posterPath = obj["poster_path"].strOrNull()
-            val runtime = obj["runtime"].intOrNullSafe()?.takeIf { it > 0 }
-            val imdbId = obj["imdb_id"].strOrNull()
-                ?: obj["external_ids"].objOrNull()?.get("imdb_id").strOrNull()
-            val providers = parseUsFlatrateProviders(obj)
-            val inTheaters = detectInTheaters(obj, releaseDate)
-
-            val nextRelease = releaseDate?.take(10)?.takeIf { dateStr ->
-                runCatching { LocalDate.parse(dateStr).isAfter(LocalDate.now()) }.getOrDefault(false)
-            }
-
-            WatchMetadataDetail(
-                tmdbId = tmdbId,
-                imdbId = imdbId?.takeIf { it.isNotBlank() },
-                mediaType = MediaType.MOVIE,
-                title = title,
-                releaseYear = releaseYear,
-                posterUrl = posterPath?.takeIf { it.isNotBlank() }?.let { "$posterBase$it" },
-                runtimeMinutes = runtime,
-                showStatus = obj["status"].strOrNull(),
-                streamingProviders = providers,
-                inTheaters = inTheaters,
-                nextReleaseDate = nextRelease,
-            )
+            parseMovieDetails(obj, tmdbId)
         }
     }
 
@@ -151,42 +125,153 @@ class TmdbClient(
         runCatching {
             require(apiKey.isNotBlank()) { "TMDB API key is missing" }
             val url = "$baseUrl/tv/$tmdbId".toHttpUrl().newBuilder()
-                .addQueryParameter("append_to_response", "external_ids,watch/providers")
+                .addQueryParameter("append_to_response", "external_ids,watch/providers,videos")
                 .addQueryParameter("language", "en-US")
                 .applyAuthParam(apiKey)
                 .build()
 
             val obj = json.parseToJsonElement(execute(url, apiKey)).objOrNull()
                 ?: error("TMDB returned unexpected TV response")
-            val title = obj["name"].strOrNull() ?: ""
-            val firstAir = obj["first_air_date"].strOrNull()
-            val releaseYear = firstAir?.take(4)?.toIntOrNull()
-            val posterPath = obj["poster_path"].strOrNull()
-            val episodeRuntime = obj["episode_run_time"].arrOrNull()?.firstOrNull().intOrNullSafe()
-                ?.takeIf { it > 0 }
-            val seasons = obj["number_of_seasons"].intOrNullSafe()
-            val imdbId = obj["external_ids"].objOrNull()?.get("imdb_id").strOrNull()
-            val providers = parseUsFlatrateProviders(obj)
-
-            val nextAirDate = obj["next_episode_to_air"].objOrNull()
-                ?.get("air_date").strOrNull()
-                ?.takeIf { it.isNotBlank() }
-
-            WatchMetadataDetail(
-                tmdbId = tmdbId,
-                imdbId = imdbId?.takeIf { it.isNotBlank() },
-                mediaType = MediaType.TV,
-                title = title,
-                releaseYear = releaseYear,
-                posterUrl = posterPath?.takeIf { it.isNotBlank() }?.let { "$posterBase$it" },
-                runtimeMinutes = episodeRuntime,
-                seasonCount = seasons,
-                showStatus = obj["status"].strOrNull(),
-                streamingProviders = providers,
-                inTheaters = false,
-                nextReleaseDate = nextAirDate,
-            )
+            parseTvDetails(obj, tmdbId)
         }
+    }
+
+    internal fun parseMovieDetails(obj: JsonObject, tmdbId: Int): WatchMetadataDetail {
+        val title = obj["title"].strOrNull() ?: ""
+        val releaseDate = obj["release_date"].strOrNull()
+        val releaseYear = releaseDate?.take(4)?.toIntOrNull()
+        val posterPath = obj["poster_path"].strOrNull()
+        val runtime = obj["runtime"].intOrNullSafe()?.takeIf { it > 0 }
+        val imdbId = obj["imdb_id"].strOrNull()
+            ?: obj["external_ids"].objOrNull()?.get("imdb_id").strOrNull()
+        val providers = parseUsFlatrateProviders(obj)
+        val inTheaters = detectInTheaters(obj, releaseDate)
+
+        val nextRelease = releaseDate?.take(10)?.takeIf { dateStr ->
+            runCatching { LocalDate.parse(dateStr).isAfter(LocalDate.now()) }.getOrDefault(false)
+        }
+
+        val overview = obj["overview"].strOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+        val genres = parseGenres(obj)
+        val director = parseDirector(obj)
+        val trailerUrl = parseYouTubeTrailerUrl(obj)
+
+        return WatchMetadataDetail(
+            tmdbId = tmdbId,
+            imdbId = imdbId?.takeIf { it.isNotBlank() },
+            mediaType = MediaType.MOVIE,
+            title = title,
+            releaseYear = releaseYear,
+            posterUrl = posterPath?.takeIf { it.isNotBlank() }?.let { "$posterBase$it" },
+            runtimeMinutes = runtime,
+            showStatus = obj["status"].strOrNull(),
+            streamingProviders = providers,
+            inTheaters = inTheaters,
+            nextReleaseDate = nextRelease,
+            overview = overview,
+            genres = genres,
+            directorOrCreator = director,
+            trailerUrl = trailerUrl,
+        )
+    }
+
+    internal fun parseTvDetails(obj: JsonObject, tmdbId: Int): WatchMetadataDetail {
+        val title = obj["name"].strOrNull() ?: ""
+        val firstAir = obj["first_air_date"].strOrNull()
+        val releaseYear = firstAir?.take(4)?.toIntOrNull()
+        val posterPath = obj["poster_path"].strOrNull()
+        val episodeRuntime = obj["episode_run_time"].arrOrNull()?.firstOrNull().intOrNullSafe()
+            ?.takeIf { it > 0 }
+        val seasons = obj["number_of_seasons"].intOrNullSafe()
+        val imdbId = obj["external_ids"].objOrNull()?.get("imdb_id").strOrNull()
+        val providers = parseUsFlatrateProviders(obj)
+
+        val nextAirDate = obj["next_episode_to_air"].objOrNull()
+            ?.get("air_date").strOrNull()
+            ?.takeIf { it.isNotBlank() }
+
+        val overview = obj["overview"].strOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+        val genres = parseGenres(obj)
+        val creators = parseCreators(obj)
+        val trailerUrl = parseYouTubeTrailerUrl(obj)
+        val seasonEpisodeCounts = parseSeasonEpisodeCounts(obj)
+
+        return WatchMetadataDetail(
+            tmdbId = tmdbId,
+            imdbId = imdbId?.takeIf { it.isNotBlank() },
+            mediaType = MediaType.TV,
+            title = title,
+            releaseYear = releaseYear,
+            posterUrl = posterPath?.takeIf { it.isNotBlank() }?.let { "$posterBase$it" },
+            runtimeMinutes = episodeRuntime,
+            seasonCount = seasons,
+            showStatus = obj["status"].strOrNull(),
+            streamingProviders = providers,
+            inTheaters = false,
+            nextReleaseDate = nextAirDate,
+            overview = overview,
+            genres = genres,
+            directorOrCreator = creators,
+            trailerUrl = trailerUrl,
+            seasonEpisodeCounts = seasonEpisodeCounts,
+        )
+    }
+
+    private fun parseGenres(obj: JsonObject): List<String> =
+        obj["genres"].arrOrNull().orEmpty()
+            .mapNotNull { it.objOrNull()?.get("name").strOrNull()?.trim()?.takeIf { n -> n.isNotEmpty() } }
+            .distinct()
+
+    private fun parseDirector(obj: JsonObject): String? {
+        val crew = obj["credits"].objOrNull()?.get("crew").arrOrNull() ?: return null
+        val directors = crew.mapNotNull { elem ->
+            val member = elem.objOrNull() ?: return@mapNotNull null
+            if (member["job"].strOrNull().equals("Director", ignoreCase = true)) {
+                member["name"].strOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+            } else {
+                null
+            }
+        }.distinct()
+        return directors.takeIf { it.isNotEmpty() }?.joinToString(", ")
+    }
+
+    private fun parseCreators(obj: JsonObject): String? {
+        val creators = obj["created_by"].arrOrNull().orEmpty()
+            .mapNotNull { it.objOrNull()?.get("name").strOrNull()?.trim()?.takeIf { n -> n.isNotEmpty() } }
+            .distinct()
+        return creators.takeIf { it.isNotEmpty() }?.joinToString(", ")
+    }
+
+    private fun parseYouTubeTrailerUrl(obj: JsonObject): String? {
+        val videos = obj["videos"].objOrNull()?.get("results").arrOrNull() ?: return null
+        val youtubeVideos = videos.mapNotNull { elem ->
+            val v = elem.objOrNull() ?: return@mapNotNull null
+            val site = v["site"].strOrNull() ?: return@mapNotNull null
+            if (!site.equals("YouTube", ignoreCase = true)) return@mapNotNull null
+            val key = v["key"].strOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val type = v["type"].strOrNull().orEmpty()
+            val official = v["official"].boolOrNullSafe() ?: false
+            Triple(key, type, official)
+        }
+        val best = youtubeVideos.firstOrNull { it.second.equals("Trailer", ignoreCase = true) && it.third }
+            ?: youtubeVideos.firstOrNull { it.second.equals("Trailer", ignoreCase = true) }
+            ?: youtubeVideos.firstOrNull { it.second.equals("Teaser", ignoreCase = true) && it.third }
+            ?: youtubeVideos.firstOrNull { it.second.equals("Teaser", ignoreCase = true) }
+        return best?.let { "https://www.youtube.com/watch?v=${it.first}" }
+    }
+
+    private fun parseSeasonEpisodeCounts(obj: JsonObject): Map<Int, Int> {
+        val seasonsArr = obj["seasons"].arrOrNull() ?: return emptyMap()
+        val result = linkedMapOf<Int, Int>()
+        for (elem in seasonsArr) {
+            val s = elem.objOrNull() ?: continue
+            val number = s["season_number"].intOrNullSafe() ?: continue
+            val count = s["episode_count"].intOrNullSafe() ?: continue
+            if (number > 0 && count > 0) {
+                result[number] = count
+            }
+        }
+        return result
     }
 
     private fun parseSearchResult(obj: JsonObject, mediaType: MediaType): WatchSearchResult? {

@@ -104,7 +104,7 @@ fun RadarScreen(
                                 tint = MaterialTheme.colorScheme.primary,
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text("Weekly Radar", style = MaterialTheme.typography.titleMedium)
+                            Text("${settings.radarFrequency.displayName} Radar", style = MaterialTheme.typography.titleMedium)
                         }
                         Switch(
                             checked = settings.radarAlertsEnabled,
@@ -123,9 +123,16 @@ fun RadarScreen(
                         )
                     }
 
+                    val libSummary = if (settings.libbyLibraries.isEmpty()) {
+                        "no Libby libraries"
+                    } else {
+                        settings.libbyLibraries.joinToString(", ") { it.displayName }
+                    }
                     Text(
-                        text = "Checks Libby holds (${settings.libbyPinesKey}, ${settings.libbyFultonKey}), " +
-                            "watchlist streaming drops, upcoming releases, and Letterboxd RSS" +
+                        text = "Checks Libby ($libSummary), " +
+                            "watchlist streaming drops, upcoming releases" +
+                            (if (settings.hardcoverAutoSync && settings.hardcoverToken.isNotBlank()) ", Hardcover" else "") +
+                            ", and Letterboxd RSS" +
                             if (settings.letterboxdUsername.isNotBlank()) " (@${settings.letterboxdUsername})" else "",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

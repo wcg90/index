@@ -9,10 +9,16 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.index.app.data.backup.BackupPreferences
+import com.index.app.data.remote.HttpClientFactory
+import com.index.app.domain.model.ConfiguredLibbyLibrary
+import com.index.app.domain.model.RadarFrequency
 import com.index.app.domain.model.StreamingCatalog
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import java.util.Locale
 
 private val Context.indexDataStore: DataStore<Preferences> by preferencesDataStore(name = "index_settings")
 
@@ -25,10 +31,15 @@ data class UserSettings(
     val selectedStreamingProviderIds: Set<Int> = StreamingCatalog.defaultSelectedIds,
     val libbyPinesKey: String = "gadd",
     val libbyFultonKey: String = "afpls",
+    val libbyLibraries: List<ConfiguredLibbyLibrary> = ConfiguredLibbyLibrary.DEFAULT_LIBRARIES,
+    val radarFrequency: RadarFrequency = RadarFrequency.DAILY,
     val radarAlertsEnabled: Boolean = false,
     val lastRadarSyncAt: Long? = null,
     val lastLetterboxdSyncAt: Long? = null,
     val useDynamicColor: Boolean = true,
+    val yearlyBookGoal: Int = 0,
+    val yearlyMovieGoal: Int = 0,
+    val yearlyTvGoal: Int = 0,
     val autoBackupEnabled: Boolean = false,
     val autoBackupUri: String? = null,
     val autoBackupDisplayName: String? = null,
@@ -41,7 +52,10 @@ data class UserSettings(
         get() = !autoBackupUri.isNullOrBlank()
 }
 
-class SettingsRepository(private val context: Context) {
+class SettingsRepository(
+    private val context: Context,
+    private val secretCipher: SecretCipher = AndroidKeystoreSecretCipher(),
+) {
 
     private object Keys {
         val TMDB_API_KEY = stringPreferencesKey("tmdb_api_key")
@@ -52,10 +66,15 @@ class SettingsRepository(private val context: Context) {
         val STREAMING_PROVIDER_IDS = stringPreferencesKey("streaming_provider_ids")
         val LIBBY_PINES_KEY = stringPreferencesKey("libby_pines_key")
         val LIBBY_FULTON_KEY = stringPreferencesKey("libby_fulton_key")
+        val LIBBY_LIBRARIES_JSON = stringPreferencesKey("libby_libraries_json")
+        val RADAR_FREQUENCY = stringPreferencesKey("radar_frequency")
         val RADAR_ALERTS_ENABLED = booleanPreferencesKey("radar_alerts_enabled")
         val LAST_RADAR_SYNC_AT = longPreferencesKey("last_radar_sync_at")
         val LAST_LETTERBOXD_SYNC_AT = longPreferencesKey("last_letterboxd_sync_at")
         val USE_DYNAMIC_COLOR = booleanPreferencesKey("use_dynamic_color")
+        val YEARLY_BOOK_GOAL = intPreferencesKey("yearly_book_goal")
+        val YEARLY_MOVIE_GOAL = intPreferencesKey("yearly_movie_goal")
+        val YEARLY_TV_GOAL = intPreferencesKey("yearly_tv_goal")
         val AUTO_BACKUP_ENABLED = booleanPreferencesKey("auto_backup_enabled")
         val AUTO_BACKUP_URI = stringPreferencesKey("auto_backup_uri")
         val AUTO_BACKUP_DISPLAY_NAME = stringPreferencesKey("auto_backup_display_name")
@@ -75,19 +94,44 @@ class SettingsRepository(private val context: Context) {
             rawProviders.split(',').mapNotNull { it.trim().toIntOrNull() }.toSet()
         }
 
+        val legacyPines = prefs[Keys.LIBBY_PINES_KEY]?.ifBlank { "gadd" } ?: "gadd"
+        val legacyFulton = prefs[Keys.LIBBY_FULTON_KEY]?.ifBlank { "afpls" } ?: "afpls"
+        val rawLibrariesJson = prefs[Keys.LIBBY_LIBRARIES_JSON]
+        val parsedLibraries = if (rawLibrariesJson.isNullOrBlank()) {
+            listOf(
+                ConfiguredLibbyLibrary(key = legacyPines, displayName = "PINES (GADD)"),
+                ConfiguredLibbyLibrary(key = legacyFulton, displayName = "Fulton County"),
+            )
+        } else {
+            decodeLibbyLibraries(rawLibrariesJson)
+        }
+
+        val radarFreq = prefs[Keys.RADAR_FREQUENCY]?.let {
+            runCatching { RadarFrequency.valueOf(it) }.getOrNull()
+        } ?: RadarFrequency.DAILY
+
         UserSettings(
-            tmdbApiKey = prefs[Keys.TMDB_API_KEY] ?: "",
-            omdbApiKey = prefs[Keys.OMDB_API_KEY] ?: "",
-            hardcoverToken = stripBearerPrefix(prefs[Keys.HARDCOVER_TOKEN] ?: ""),
+            tmdbApiKey = decryptSecret(prefs[Keys.TMDB_API_KEY]),
+            omdbApiKey = decryptSecret(prefs[Keys.OMDB_API_KEY]),
+            hardcoverToken = stripBearerPrefix(decryptSecret(prefs[Keys.HARDCOVER_TOKEN])),
             hardcoverAutoSync = prefs[Keys.HARDCOVER_AUTO_SYNC] ?: false,
             letterboxdUsername = prefs[Keys.LETTERBOXD_USERNAME] ?: "",
             selectedStreamingProviderIds = parsedProviders,
-            libbyPinesKey = prefs[Keys.LIBBY_PINES_KEY]?.ifBlank { "gadd" } ?: "gadd",
-            libbyFultonKey = prefs[Keys.LIBBY_FULTON_KEY]?.ifBlank { "afpls" } ?: "afpls",
+            libbyPinesKey = parsedLibraries.firstOrNull { it.key.equals(legacyPines, ignoreCase = true) }?.key
+                ?: parsedLibraries.firstOrNull()?.key
+                ?: legacyPines,
+            libbyFultonKey = parsedLibraries.firstOrNull { it.key.equals(legacyFulton, ignoreCase = true) }?.key
+                ?: parsedLibraries.getOrNull(1)?.key
+                ?: legacyFulton,
+            libbyLibraries = parsedLibraries,
+            radarFrequency = radarFreq,
             radarAlertsEnabled = prefs[Keys.RADAR_ALERTS_ENABLED] ?: false,
             lastRadarSyncAt = prefs[Keys.LAST_RADAR_SYNC_AT],
             lastLetterboxdSyncAt = prefs[Keys.LAST_LETTERBOXD_SYNC_AT],
             useDynamicColor = prefs[Keys.USE_DYNAMIC_COLOR] ?: true,
+            yearlyBookGoal = (prefs[Keys.YEARLY_BOOK_GOAL] ?: 0).coerceAtLeast(0),
+            yearlyMovieGoal = (prefs[Keys.YEARLY_MOVIE_GOAL] ?: 0).coerceAtLeast(0),
+            yearlyTvGoal = (prefs[Keys.YEARLY_TV_GOAL] ?: 0).coerceAtLeast(0),
             autoBackupEnabled = prefs[Keys.AUTO_BACKUP_ENABLED] ?: false,
             autoBackupUri = prefs[Keys.AUTO_BACKUP_URI],
             autoBackupDisplayName = prefs[Keys.AUTO_BACKUP_DISPLAY_NAME],
@@ -100,16 +144,41 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun getSnapshot(): UserSettings = settingsFlow.first()
 
+    suspend fun migratePlaintextSecretsIfNeeded() {
+        context.indexDataStore.edit { prefs ->
+            listOf(
+                Keys.TMDB_API_KEY,
+                Keys.OMDB_API_KEY,
+                Keys.HARDCOVER_TOKEN,
+            ).forEach { key ->
+                val raw = prefs[key]
+                if (!raw.isNullOrBlank() && !secretCipher.isEncrypted(raw)) {
+                    val clean = if (key == Keys.HARDCOVER_TOKEN) stripBearerPrefix(raw) else raw.trim()
+                    prefs[key] = secretCipher.encrypt(clean)
+                }
+            }
+        }
+    }
+
     suspend fun setTmdbApiKey(key: String) {
-        context.indexDataStore.edit { it[Keys.TMDB_API_KEY] = key.trim() }
+        val clean = key.trim()
+        context.indexDataStore.edit {
+            it[Keys.TMDB_API_KEY] = if (clean.isEmpty()) "" else secretCipher.encrypt(clean)
+        }
     }
 
     suspend fun setOmdbApiKey(key: String) {
-        context.indexDataStore.edit { it[Keys.OMDB_API_KEY] = key.trim() }
+        val clean = key.trim()
+        context.indexDataStore.edit {
+            it[Keys.OMDB_API_KEY] = if (clean.isEmpty()) "" else secretCipher.encrypt(clean)
+        }
     }
 
     suspend fun setHardcoverToken(token: String) {
-        context.indexDataStore.edit { it[Keys.HARDCOVER_TOKEN] = stripBearerPrefix(token) }
+        val clean = stripBearerPrefix(token)
+        context.indexDataStore.edit {
+            it[Keys.HARDCOVER_TOKEN] = if (clean.isEmpty()) "" else secretCipher.encrypt(clean)
+        }
     }
 
     suspend fun setHardcoverAutoSync(enabled: Boolean) {
@@ -127,15 +196,93 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setLibbyPinesKey(key: String) {
-        context.indexDataStore.edit { it[Keys.LIBBY_PINES_KEY] = key.trim().ifBlank { "gadd" } }
+        val clean = key.trim().ifBlank { "gadd" }
+        context.indexDataStore.edit { prefs ->
+            prefs[Keys.LIBBY_PINES_KEY] = clean
+            val existing = prefs[Keys.LIBBY_LIBRARIES_JSON]?.let(::decodeLibbyLibraries)
+                ?: ConfiguredLibbyLibrary.DEFAULT_LIBRARIES
+            if (existing.isNotEmpty()) {
+                val updated = existing.toMutableList()
+                updated[0] = updated[0].copy(key = clean.lowercase(Locale.ROOT))
+                prefs[Keys.LIBBY_LIBRARIES_JSON] = encodeLibbyLibraries(updated)
+            }
+        }
     }
 
     suspend fun setLibbyFultonKey(key: String) {
-        context.indexDataStore.edit { it[Keys.LIBBY_FULTON_KEY] = key.trim().ifBlank { "afpls" } }
+        val clean = key.trim().ifBlank { "afpls" }
+        context.indexDataStore.edit { prefs ->
+            prefs[Keys.LIBBY_FULTON_KEY] = clean
+            val existing = prefs[Keys.LIBBY_LIBRARIES_JSON]?.let(::decodeLibbyLibraries)
+                ?: ConfiguredLibbyLibrary.DEFAULT_LIBRARIES
+            if (existing.size >= 2) {
+                val updated = existing.toMutableList()
+                updated[1] = updated[1].copy(key = clean.lowercase(Locale.ROOT))
+                prefs[Keys.LIBBY_LIBRARIES_JSON] = encodeLibbyLibraries(updated)
+            }
+        }
+    }
+
+    suspend fun setLibbyLibraries(libraries: List<ConfiguredLibbyLibrary>) {
+        val sanitized = libraries
+            .map {
+                ConfiguredLibbyLibrary(
+                    key = it.key.trim().lowercase(Locale.ROOT),
+                    displayName = it.displayName.trim().ifBlank { it.key.trim() },
+                )
+            }
+            .filter { it.key.isNotEmpty() }
+            .distinctBy { it.key }
+        context.indexDataStore.edit { prefs ->
+            prefs[Keys.LIBBY_LIBRARIES_JSON] = encodeLibbyLibraries(sanitized)
+            sanitized.getOrNull(0)?.let { prefs[Keys.LIBBY_PINES_KEY] = it.key }
+            sanitized.getOrNull(1)?.let { prefs[Keys.LIBBY_FULTON_KEY] = it.key }
+        }
+    }
+
+    suspend fun setRadarFrequency(frequency: RadarFrequency) {
+        context.indexDataStore.edit { it[Keys.RADAR_FREQUENCY] = frequency.name }
     }
 
     suspend fun setRadarAlertsEnabled(enabled: Boolean) {
         context.indexDataStore.edit { it[Keys.RADAR_ALERTS_ENABLED] = enabled }
+    }
+
+    suspend fun setYearlyGoals(books: Int, movies: Int, tv: Int) {
+        context.indexDataStore.edit { prefs ->
+            prefs[Keys.YEARLY_BOOK_GOAL] = books.coerceAtLeast(0)
+            prefs[Keys.YEARLY_MOVIE_GOAL] = movies.coerceAtLeast(0)
+            prefs[Keys.YEARLY_TV_GOAL] = tv.coerceAtLeast(0)
+        }
+    }
+
+    suspend fun applyRestoredPreferences(prefs: BackupPreferences) {
+        context.indexDataStore.edit { store ->
+            store[Keys.STREAMING_PROVIDER_IDS] = prefs.selectedStreamingProviderIds.sorted().joinToString(",")
+            val sanitizedLibs = prefs.libbyLibraries
+                .map {
+                    ConfiguredLibbyLibrary(
+                        key = it.key.trim().lowercase(Locale.ROOT),
+                        displayName = it.displayName.trim().ifBlank { it.key.trim() },
+                    )
+                }
+                .filter { it.key.isNotEmpty() }
+                .distinctBy { it.key }
+            if (sanitizedLibs.isNotEmpty()) {
+                store[Keys.LIBBY_LIBRARIES_JSON] = encodeLibbyLibraries(sanitizedLibs)
+                sanitizedLibs.getOrNull(0)?.let { store[Keys.LIBBY_PINES_KEY] = it.key }
+                sanitizedLibs.getOrNull(1)?.let { store[Keys.LIBBY_FULTON_KEY] = it.key }
+            }
+            prefs.radarFrequency?.let { freqName ->
+                runCatching { RadarFrequency.valueOf(freqName) }.getOrNull()?.let {
+                    store[Keys.RADAR_FREQUENCY] = it.name
+                }
+            }
+            store[Keys.YEARLY_BOOK_GOAL] = prefs.yearlyBookGoal.coerceAtLeast(0)
+            store[Keys.YEARLY_MOVIE_GOAL] = prefs.yearlyMovieGoal.coerceAtLeast(0)
+            store[Keys.YEARLY_TV_GOAL] = prefs.yearlyTvGoal.coerceAtLeast(0)
+            store[Keys.USE_DYNAMIC_COLOR] = prefs.useDynamicColor
+        }
     }
 
     suspend fun recordRadarSyncTimestamp(timestampMillis: Long) {
@@ -192,6 +339,9 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
+    private fun decryptSecret(stored: String?): String =
+        if (stored.isNullOrEmpty()) "" else secretCipher.decrypt(stored)
+
     companion object {
         fun stripBearerPrefix(raw: String): String {
             var value = raw.trim()
@@ -199,6 +349,16 @@ class SettingsRepository(private val context: Context) {
                 value = value.substring(7).trim()
             }
             return value
+        }
+
+        fun encodeLibbyLibraries(libraries: List<ConfiguredLibbyLibrary>): String =
+            HttpClientFactory.json.encodeToString(libraries)
+
+        fun decodeLibbyLibraries(rawJson: String?): List<ConfiguredLibbyLibrary> {
+            if (rawJson.isNullOrBlank()) return ConfiguredLibbyLibrary.DEFAULT_LIBRARIES
+            return runCatching {
+                HttpClientFactory.json.decodeFromString<List<ConfiguredLibbyLibrary>>(rawJson)
+            }.getOrDefault(ConfiguredLibbyLibrary.DEFAULT_LIBRARIES)
         }
     }
 }

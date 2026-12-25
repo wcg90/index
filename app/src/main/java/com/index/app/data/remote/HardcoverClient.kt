@@ -244,6 +244,11 @@ class HardcoverClient(
                 val seriesName = featuredSeries?.get("series").objOrNull()
                     ?.get("name").strOrNull()
                 val seriesPosition = featuredSeries?.get("position").doubleOrNullSafe()
+                val synopsis = doc["description"].strOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+                val genres = doc["genres"].arrOrNull().orEmpty()
+                    .mapNotNull { it.strOrNull()?.trim()?.takeIf { g -> g.isNotEmpty() } }
+                    .distinct()
+                    .take(6)
 
                 BookSearchResult(
                     title = title,
@@ -258,6 +263,8 @@ class HardcoverClient(
                     communityRatingSource = if (rating != null) "Hardcover" else null,
                     hardcoverId = id,
                     hardcoverSlug = slug,
+                    synopsis = synopsis,
+                    genres = genres,
                 )
             }
         }

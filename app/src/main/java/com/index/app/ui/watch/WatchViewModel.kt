@@ -10,6 +10,7 @@ import com.index.app.data.preferences.UserSettings
 import com.index.app.data.repository.IndexRepository
 import com.index.app.domain.model.LibrarySearchMatcher
 import com.index.app.domain.model.MediaType
+import com.index.app.domain.model.TvProgressHelper
 import com.index.app.domain.model.WatchSearchResult
 import com.index.app.domain.model.WatchShelf
 import kotlinx.coroutines.Job
@@ -346,15 +347,23 @@ class WatchViewModel(
 
     fun incrementEpisode(item: WatchItemEntity) {
         viewModelScope.launch {
-            val season = item.currentSeason ?: 1
-            val nextEp = (item.currentEpisode ?: 0) + 1
+            val counts = IndexRepository.decodeIntMap(item.seasonEpisodeCountsJson)
+            val advance = TvProgressHelper.advanceEpisode(
+                currentSeason = item.currentSeason,
+                currentEpisode = item.currentEpisode,
+                seasonEpisodeCounts = counts,
+                seasonCount = item.seasonCount,
+            )
             repository.saveWatchItem(
                 item.copy(
-                    currentSeason = season,
-                    currentEpisode = nextEp,
+                    currentSeason = advance.nextSeason,
+                    currentEpisode = advance.nextEpisode,
                     shelf = WatchShelf.WATCHING,
                 ),
             )
+            if (advance.reachedSeriesFinale) {
+                statusMessage.value = "Finished final episode of ${item.title}! Open details to mark Watched."
+            }
         }
     }
 

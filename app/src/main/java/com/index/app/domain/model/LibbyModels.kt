@@ -26,3 +26,27 @@ enum class RadarAlertType(val displayName: String) {
     UPCOMING_RELEASE("Upcoming Release"),
     LETTERBOXD_SYNCED("Letterboxd Synced"),
 }
+
+@Serializable
+data class ConfiguredLibbyLibrary(
+    val key: String,
+    val displayName: String,
+) {
+    companion object {
+        val DEFAULT_LIBRARIES: List<ConfiguredLibbyLibrary> = listOf(
+            ConfiguredLibbyLibrary(key = "gadd", displayName = "PINES (GADD)"),
+            ConfiguredLibbyLibrary(key = "afpls", displayName = "Fulton County"),
+        )
+    }
+}
+
+enum class RadarFrequency(val displayName: String, val intervalHours: Long) {
+    DAILY("Daily", 24L),
+    WEEKLY("Weekly", 168L),
+}
+
+object RadarAlertTargetKind {
+    const val BOOK = "BOOK"
+    const val MOVIE = "MOVIE"
+    const val TV = "TV"
+}

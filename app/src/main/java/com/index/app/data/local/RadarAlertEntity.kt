@@ -20,4 +20,6 @@ data class RadarAlertEntity(
     val isNotified: Boolean = false,
     val isDismissed: Boolean = false,
     val createdAtEpochMs: Long = System.currentTimeMillis(),
+    val targetKind: String? = null,
+    val targetItemId: Long? = null,
 )

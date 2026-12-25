@@ -43,4 +43,10 @@ data class WatchItemEntity(
     val addedAtEpochMs: Long = System.currentTimeMillis(),
     val watchedAtEpochMs: Long? = null,
     val metadataUpdatedAtEpochMs: Long? = null,
+    val overview: String? = null,
+    val genresJson: String? = null,
+    val directorOrCreator: String? = null,
+    val trailerUrl: String? = null,
+    val seasonEpisodeCountsJson: String? = null,
+    val tagsJson: String? = null,
 )

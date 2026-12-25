@@ -15,6 +15,8 @@ import com.index.app.data.preferences.SettingsRepository
 import com.index.app.data.preferences.UserSettings
 import com.index.app.data.radar.RadarSyncScheduler
 import com.index.app.data.repository.IndexRepository
+import com.index.app.domain.model.ConfiguredLibbyLibrary
+import com.index.app.domain.model.RadarFrequency
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -173,7 +175,63 @@ class SettingsViewModel(
     }
 
     fun setHardcoverAutoSync(enabled: Boolean) {
-        viewModelScope.launch { settingsRepository.setHardcoverAutoSync(enabled) }
+        viewModelScope.launch {
+            settingsRepository.setHardcoverAutoSync(enabled)
+            radarSyncScheduler.syncSchedule()
+        }
+    }
+
+    fun setRadarFrequency(frequency: RadarFrequency) {
+        viewModelScope.launch {
+            settingsRepository.setRadarFrequency(frequency)
+            radarSyncScheduler.syncSchedule()
+        }
+    }
+
+    fun addLibbyLibrary(displayName: String, key: String) {
+        viewModelScope.launch {
+            val cleanKey = key.trim().lowercase()
+            if (cleanKey.isEmpty()) return@launch
+            val cleanName = displayName.trim().ifBlank { cleanKey.uppercase() }
+            val current = settingsRepository.getSnapshot().libbyLibraries
+            val updated = current.filterNot { it.key.equals(cleanKey, ignoreCase = true) } +
+                ConfiguredLibbyLibrary(key = cleanKey, displayName = cleanName)
+            settingsRepository.setLibbyLibraries(updated)
+        }
+    }
+
+    fun removeLibbyLibrary(key: String) {
+        viewModelScope.launch {
+            val current = settingsRepository.getSnapshot().libbyLibraries
+            settingsRepository.setLibbyLibraries(current.filterNot { it.key.equals(key, ignoreCase = true) })
+        }
+    }
+
+    fun refreshMissingBookMetadata() {
+        viewModelScope.launch {
+            setBusy(true, "Refreshing missing book metadata…")
+            val settings = settingsRepository.getSnapshot()
+            repository.refreshMissingBookMetadata(
+                hardcoverToken = settings.hardcoverToken,
+                onProgress = { cur, total ->
+                    busyLabel.value = "Refreshing books ($cur/$total)…"
+                },
+            ).fold(
+                onSuccess = { summary ->
+                    val msg = if (summary.checked == 0) {
+                        "All books already have metadata."
+                    } else {
+                        "Updated ${summary.updated} of ${summary.checked} book(s)" +
+                            if (summary.failed > 0) " (${summary.failed} failed)." else "."
+                    }
+                    showDialog("Book Metadata Refresh", msg)
+                },
+                onFailure = { err ->
+                    showDialog("Book Metadata Refresh Failed", err.message ?: "Unknown error")
+                },
+            )
+            setBusy(false, null)
+        }
     }
 
     fun saveLibraryKeys(pinesKey: String, fultonKey: String) {
@@ -393,8 +451,7 @@ class SettingsViewModel(
             setBusy(true, "Checking Libby for Reading & Up Next…")
             val settings = settingsRepository.getSnapshot()
             val summary = repository.checkLibbyForActiveBooks(
-                pinesKey = settings.libbyPinesKey,
-                fultonKey = settings.libbyFultonKey,
+                libraries = settings.libbyLibraries,
                 force = false,
                 onProgress = { cur, total ->
                     busyLabel.value = "Checking Libby ($cur/$total)…"

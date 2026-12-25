@@ -63,9 +63,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.index.app.data.local.BookEntity
 import com.index.app.data.remote.LibbyLinks
+import com.index.app.data.remote.OverDriveClient
 import com.index.app.data.repository.IndexRepository
 import com.index.app.domain.model.BookFormat
 import com.index.app.domain.model.BookShelf
+import com.index.app.domain.model.ConfiguredLibbyLibrary
 import com.index.app.domain.model.LibraryAvailability
 import com.index.app.ui.watch.openExternalUrl
 import java.util.Locale
@@ -325,8 +327,7 @@ fun AddBookSheet(
 @Composable
 fun BookDetailSheet(
     book: BookEntity,
-    pinesKey: String,
-    fultonKey: String,
+    libbyLibraries: List<ConfiguredLibbyLibrary>,
     isCheckingLibby: Boolean,
     onCheckLibby: () -> Unit,
     onDismiss: () -> Unit,
@@ -348,11 +349,13 @@ fun BookDetailSheet(
     }
     var notes by remember(book.id) { mutableStateOf(book.notes.orEmpty()) }
 
-    val pinesAvail = remember(book.libbyPinesAvailabilityJson) {
-        IndexRepository.decodeLibraryAvailability(book.libbyPinesAvailabilityJson)
-    }
-    val fultonAvail = remember(book.libbyFultonAvailabilityJson) {
-        IndexRepository.decodeLibraryAvailability(book.libbyFultonAvailabilityJson)
+    val availabilityMap = remember(
+        book.id,
+        book.libbyAvailabilityMapJson,
+        book.libbyPinesAvailabilityJson,
+        book.libbyFultonAvailabilityJson,
+    ) {
+        IndexRepository.resolveLibbyAvailabilityMap(book, libbyLibraries)
     }
 
     ModalBottomSheet(
@@ -408,20 +411,30 @@ fun BookDetailSheet(
                         }
                     }
 
-                    LibbyLibraryRow(
-                        label = "PINES ($pinesKey)",
-                        statusText = book.libbyPinesStatus,
-                        availability = pinesAvail,
-                        libraryKey = pinesKey,
-                        onOpenUrl = { openExternalUrl(context, it) },
-                    )
-                    LibbyLibraryRow(
-                        label = "Fulton ($fultonKey)",
-                        statusText = book.libbyFultonStatus,
-                        availability = fultonAvail,
-                        libraryKey = fultonKey,
-                        onOpenUrl = { openExternalUrl(context, it) },
-                    )
+                    if (libbyLibraries.isEmpty()) {
+                        Text(
+                            text = "Add OverDrive library keys in Settings to check Libby availability.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        libbyLibraries.forEach { lib ->
+                            val cleanKey = lib.key.trim().lowercase(Locale.ROOT)
+                            val avail = availabilityMap[cleanKey]
+                            val fallbackStatus = when (cleanKey) {
+                                "gadd" -> book.libbyPinesStatus
+                                "afpls" -> book.libbyFultonStatus
+                                else -> null
+                            }
+                            LibbyLibraryRow(
+                                label = "${lib.displayName} (${lib.key})",
+                                statusText = avail?.let { OverDriveClient.formatStatusSummary(it) } ?: fallbackStatus,
+                                availability = avail,
+                                libraryKey = lib.key,
+                                onOpenUrl = { openExternalUrl(context, it) },
+                            )
+                        }
+                    }
                 }
             }
 

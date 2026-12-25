@@ -1,0 +1,594 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 2,
+    "identityHash": "0e498c85d0e875545e57b6d99b3770ae",
+    "entities": [
+      {
+        "tableName": "books",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `title` TEXT NOT NULL, `author` TEXT NOT NULL, `seriesName` TEXT, `seriesPosition` REAL, `isbn13` TEXT, `coverUrl` TEXT, `pageCount` INTEGER, `releaseDate` TEXT, `shelf` TEXT NOT NULL, `preferredFormat` TEXT NOT NULL, `personalRating` REAL, `communityRating` REAL, `communityRatingSource` TEXT, `hardcoverId` TEXT, `hardcoverSlug` TEXT, `hardcoverUserBookId` TEXT, `libbyPinesStatus` TEXT, `libbyFultonStatus` TEXT, `libbyPinesAvailabilityJson` TEXT, `libbyFultonAvailabilityJson` TEXT, `libbyCheckedAtEpochMs` INTEGER, `notes` TEXT, `addedAtEpochMs` INTEGER NOT NULL, `finishedAtEpochMs` INTEGER, `currentPage` INTEGER, `startedAtEpochMs` INTEGER, `synopsis` TEXT, `genresJson` TEXT, `tagsJson` TEXT, `libbyAvailabilityMapJson` TEXT, `metadataUpdatedAtEpochMs` INTEGER)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "title",
+            "columnName": "title",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "author",
+            "columnName": "author",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "seriesName",
+            "columnName": "seriesName",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "seriesPosition",
+            "columnName": "seriesPosition",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "isbn13",
+            "columnName": "isbn13",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "coverUrl",
+            "columnName": "coverUrl",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "pageCount",
+            "columnName": "pageCount",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "releaseDate",
+            "columnName": "releaseDate",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "shelf",
+            "columnName": "shelf",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "preferredFormat",
+            "columnName": "preferredFormat",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "personalRating",
+            "columnName": "personalRating",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "communityRating",
+            "columnName": "communityRating",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "communityRatingSource",
+            "columnName": "communityRatingSource",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "hardcoverId",
+            "columnName": "hardcoverId",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "hardcoverSlug",
+            "columnName": "hardcoverSlug",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "hardcoverUserBookId",
+            "columnName": "hardcoverUserBookId",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "libbyPinesStatus",
+            "columnName": "libbyPinesStatus",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "libbyFultonStatus",
+            "columnName": "libbyFultonStatus",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "libbyPinesAvailabilityJson",
+            "columnName": "libbyPinesAvailabilityJson",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "libbyFultonAvailabilityJson",
+            "columnName": "libbyFultonAvailabilityJson",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "libbyCheckedAtEpochMs",
+            "columnName": "libbyCheckedAtEpochMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "notes",
+            "columnName": "notes",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "addedAtEpochMs",
+            "columnName": "addedAtEpochMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "finishedAtEpochMs",
+            "columnName": "finishedAtEpochMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "currentPage",
+            "columnName": "currentPage",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "startedAtEpochMs",
+            "columnName": "startedAtEpochMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "synopsis",
+            "columnName": "synopsis",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "genresJson",
+            "columnName": "genresJson",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "tagsJson",
+            "columnName": "tagsJson",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "libbyAvailabilityMapJson",
+            "columnName": "libbyAvailabilityMapJson",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "metadataUpdatedAtEpochMs",
+            "columnName": "metadataUpdatedAtEpochMs",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_books_isbn13",
+            "unique": false,
+            "columnNames": [
+              "isbn13"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_books_isbn13` ON `${TABLE_NAME}` (`isbn13`)"
+          },
+          {
+            "name": "index_books_shelf",
+            "unique": false,
+            "columnNames": [
+              "shelf"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_books_shelf` ON `${TABLE_NAME}` (`shelf`)"
+          },
+          {
+            "name": "index_books_seriesName",
+            "unique": false,
+            "columnNames": [
+              "seriesName"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_books_seriesName` ON `${TABLE_NAME}` (`seriesName`)"
+          },
+          {
+            "name": "index_books_hardcoverId",
+            "unique": false,
+            "columnNames": [
+              "hardcoverId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_books_hardcoverId` ON `${TABLE_NAME}` (`hardcoverId`)"
+          }
+        ]
+      },
+      {
+        "tableName": "watch_items",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `mediaType` TEXT NOT NULL, `tmdbId` INTEGER, `imdbId` TEXT, `title` TEXT NOT NULL, `releaseYear` INTEGER, `posterUrl` TEXT, `runtimeMinutes` INTEGER, `seasonCount` INTEGER, `currentSeason` INTEGER, `currentEpisode` INTEGER, `showStatus` TEXT, `shelf` TEXT NOT NULL, `personalRating` REAL, `rtScore` INTEGER, `imdbScore` REAL, `metacriticScore` INTEGER, `streamingProvidersJson` TEXT, `inTheaters` INTEGER NOT NULL, `onGoogleTv` INTEGER NOT NULL, `letterboxdGuid` TEXT, `nextReleaseDate` TEXT, `notes` TEXT, `addedAtEpochMs` INTEGER NOT NULL, `watchedAtEpochMs` INTEGER, `metadataUpdatedAtEpochMs` INTEGER, `overview` TEXT, `genresJson` TEXT, `directorOrCreator` TEXT, `trailerUrl` TEXT, `seasonEpisodeCountsJson` TEXT, `tagsJson` TEXT)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "mediaType",
+            "columnName": "mediaType",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "tmdbId",
+            "columnName": "tmdbId",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "imdbId",
+            "columnName": "imdbId",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "title",
+            "columnName": "title",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "releaseYear",
+            "columnName": "releaseYear",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "posterUrl",
+            "columnName": "posterUrl",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "runtimeMinutes",
+            "columnName": "runtimeMinutes",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "seasonCount",
+            "columnName": "seasonCount",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "currentSeason",
+            "columnName": "currentSeason",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "currentEpisode",
+            "columnName": "currentEpisode",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "showStatus",
+            "columnName": "showStatus",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "shelf",
+            "columnName": "shelf",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "personalRating",
+            "columnName": "personalRating",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "rtScore",
+            "columnName": "rtScore",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "imdbScore",
+            "columnName": "imdbScore",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "metacriticScore",
+            "columnName": "metacriticScore",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "streamingProvidersJson",
+            "columnName": "streamingProvidersJson",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "inTheaters",
+            "columnName": "inTheaters",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "onGoogleTv",
+            "columnName": "onGoogleTv",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "letterboxdGuid",
+            "columnName": "letterboxdGuid",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "nextReleaseDate",
+            "columnName": "nextReleaseDate",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "notes",
+            "columnName": "notes",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "addedAtEpochMs",
+            "columnName": "addedAtEpochMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "watchedAtEpochMs",
+            "columnName": "watchedAtEpochMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "metadataUpdatedAtEpochMs",
+            "columnName": "metadataUpdatedAtEpochMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "overview",
+            "columnName": "overview",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "genresJson",
+            "columnName": "genresJson",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "directorOrCreator",
+            "columnName": "directorOrCreator",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "trailerUrl",
+            "columnName": "trailerUrl",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "seasonEpisodeCountsJson",
+            "columnName": "seasonEpisodeCountsJson",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "tagsJson",
+            "columnName": "tagsJson",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_watch_items_mediaType_shelf",
+            "unique": false,
+            "columnNames": [
+              "mediaType",
+              "shelf"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_watch_items_mediaType_shelf` ON `${TABLE_NAME}` (`mediaType`, `shelf`)"
+          },
+          {
+            "name": "index_watch_items_tmdbId_mediaType",
+            "unique": false,
+            "columnNames": [
+              "tmdbId",
+              "mediaType"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_watch_items_tmdbId_mediaType` ON `${TABLE_NAME}` (`tmdbId`, `mediaType`)"
+          },
+          {
+            "name": "index_watch_items_imdbId",
+            "unique": false,
+            "columnNames": [
+              "imdbId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_watch_items_imdbId` ON `${TABLE_NAME}` (`imdbId`)"
+          },
+          {
+            "name": "index_watch_items_letterboxdGuid",
+            "unique": false,
+            "columnNames": [
+              "letterboxdGuid"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_watch_items_letterboxdGuid` ON `${TABLE_NAME}` (`letterboxdGuid`)"
+          }
+        ]
+      },
+      {
+        "tableName": "followed_authors",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `hardcoverAuthorId` TEXT, `openLibraryKey` TEXT, `latestKnownBookTitle` TEXT, `latestKnownReleaseDate` TEXT, `lastCheckedAtEpochMs` INTEGER)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "hardcoverAuthorId",
+            "columnName": "hardcoverAuthorId",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "openLibraryKey",
+            "columnName": "openLibraryKey",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "latestKnownBookTitle",
+            "columnName": "latestKnownBookTitle",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "latestKnownReleaseDate",
+            "columnName": "latestKnownReleaseDate",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastCheckedAtEpochMs",
+            "columnName": "lastCheckedAtEpochMs",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_followed_authors_name",
+            "unique": true,
+            "columnNames": [
+              "name"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_followed_authors_name` ON `${TABLE_NAME}` (`name`)"
+          }
+        ]
+      },
+      {
+        "tableName": "radar_alerts",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `alertKey` TEXT NOT NULL, `type` TEXT NOT NULL, `title` TEXT NOT NULL, `message` TEXT NOT NULL, `actionUrl` TEXT, `isNotified` INTEGER NOT NULL, `isDismissed` INTEGER NOT NULL, `createdAtEpochMs` INTEGER NOT NULL, `targetKind` TEXT, `targetItemId` INTEGER)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "alertKey",
+            "columnName": "alertKey",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "type",
+            "columnName": "type",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "title",
+            "columnName": "title",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "message",
+            "columnName": "message",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "actionUrl",
+            "columnName": "actionUrl",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "isNotified",
+            "columnName": "isNotified",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isDismissed",
+            "columnName": "isDismissed",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAtEpochMs",
+            "columnName": "createdAtEpochMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "targetKind",
+            "columnName": "targetKind",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "targetItemId",
+            "columnName": "targetItemId",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_radar_alerts_alertKey",
+            "unique": true,
+            "columnNames": [
+              "alertKey"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_radar_alerts_alertKey` ON `${TABLE_NAME}` (`alertKey`)"
+          }
+        ]
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '0e498c85d0e875545e57b6d99b3770ae')"
+    ]
+  }
+}
