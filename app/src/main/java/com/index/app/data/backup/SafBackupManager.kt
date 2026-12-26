@@ -89,6 +89,13 @@ class SafBackupManager(
                     yearlyMovieGoal = s.yearlyMovieGoal,
                     yearlyTvGoal = s.yearlyTvGoal,
                     useDynamicColor = s.useDynamicColor,
+                    useGridView = s.useGridView,
+                    tmdbApiKey = s.tmdbApiKey.ifBlank { null },
+                    omdbApiKey = s.omdbApiKey.ifBlank { null },
+                    hardcoverToken = s.hardcoverToken.ifBlank { null },
+                    hardcoverAutoSync = s.hardcoverAutoSync,
+                    letterboxdUsername = s.letterboxdUsername.ifBlank { null },
+                    radarAlertsEnabled = s.radarAlertsEnabled,
                 )
             }
             val payload = repository.buildBackupPayload(exportedAtUtc, backupPrefs)

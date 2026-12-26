@@ -18,9 +18,9 @@ import com.index.app.domain.model.RadarFrequency
 import com.index.app.domain.model.WatchShelf
 import kotlinx.serialization.encodeToString
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BackupPayloadTest {
@@ -119,7 +119,7 @@ class BackupPayloadTest {
     }
 
     @Test
-    fun roundTripsV2FieldsAndPreferencesWithoutExportingSecrets() {
+    fun roundTripsV2FieldsAndPreferencesIncludingApiKeysAndAccounts() {
         val book = BookEntity(
             title = "Project Hail Mary",
             author = "Andy Weir",
@@ -172,6 +172,13 @@ class BackupPayloadTest {
             yearlyMovieGoal = 50,
             yearlyTvGoal = 10,
             useDynamicColor = false,
+            useGridView = true,
+            tmdbApiKey = "tmdb-sample-key",
+            omdbApiKey = "omdb-sample-key",
+            hardcoverToken = "hc-sample-token",
+            hardcoverAutoSync = true,
+            letterboxdUsername = "sampleuser",
+            radarAlertsEnabled = true,
         )
 
         val payload = IndexBackupPayload(
@@ -185,9 +192,13 @@ class BackupPayloadTest {
         )
 
         val encoded = BackupJsonCodec.prettyJson.encodeToString(payload)
-        assertFalse(encoded.contains("tmdb_api_key"))
-        assertFalse(encoded.contains("omdb_api_key"))
-        assertFalse(encoded.contains("hardcover_token"))
+        assertTrue(encoded.contains("\"tmdb_api_key\": \"tmdb-sample-key\""))
+        assertTrue(encoded.contains("\"omdb_api_key\": \"omdb-sample-key\""))
+        assertTrue(encoded.contains("\"hardcover_token\": \"hc-sample-token\""))
+        assertTrue(encoded.contains("\"letterboxd_username\": \"sampleuser\""))
+        assertTrue(encoded.contains("\"use_grid_view\": true"))
+        assertTrue(encoded.contains("\"hardcover_auto_sync\": true"))
+        assertTrue(encoded.contains("\"radar_alerts_enabled\": true"))
 
         val decoded = BackupJsonCodec.lenientJson.decodeFromString<IndexBackupPayload>(encoded)
         assertEquals(2, decoded.schemaVersion)
@@ -274,5 +285,33 @@ class BackupPayloadTest {
         val author = decoded.followedAuthors.first().toEntityOrNull()!!
         assertEquals("Exhalation", author.latestKnownBookTitle)
         assertEquals("2019-05-07", author.latestKnownReleaseDate)
+    }
+
+    @Test
+    fun decodesLegacyV2PreferencesWithoutApiKeysAsNull() {
+        val rawV2 = """
+            {
+              "schema_version": 2,
+              "app": "Index",
+              "exported_at_utc": "2026-12-25T12:00:00Z",
+              "preferences": {
+                "selected_streaming_provider_ids": [8],
+                "yearly_book_goal": 12,
+                "use_dynamic_color": true
+              }
+            }
+        """.trimIndent()
+
+        val decoded = BackupJsonCodec.lenientJson.decodeFromString<IndexBackupPayload>(rawV2)
+        val prefs = decoded.preferences!!
+        assertEquals(listOf(8), prefs.selectedStreamingProviderIds)
+        assertEquals(12, prefs.yearlyBookGoal)
+        assertNull(prefs.useGridView)
+        assertNull(prefs.tmdbApiKey)
+        assertNull(prefs.omdbApiKey)
+        assertNull(prefs.hardcoverToken)
+        assertNull(prefs.hardcoverAutoSync)
+        assertNull(prefs.letterboxdUsername)
+        assertNull(prefs.radarAlertsEnabled)
     }
 }

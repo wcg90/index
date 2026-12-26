@@ -125,6 +125,13 @@ data class BackupPreferences(
     @SerialName("yearly_movie_goal") val yearlyMovieGoal: Int = 0,
     @SerialName("yearly_tv_goal") val yearlyTvGoal: Int = 0,
     @SerialName("use_dynamic_color") val useDynamicColor: Boolean = true,
+    @SerialName("use_grid_view") val useGridView: Boolean? = null,
+    @SerialName("tmdb_api_key") val tmdbApiKey: String? = null,
+    @SerialName("omdb_api_key") val omdbApiKey: String? = null,
+    @SerialName("hardcover_token") val hardcoverToken: String? = null,
+    @SerialName("hardcover_auto_sync") val hardcoverAutoSync: Boolean? = null,
+    @SerialName("letterboxd_username") val letterboxdUsername: String? = null,
+    @SerialName("radar_alerts_enabled") val radarAlertsEnabled: Boolean? = null,
 )
 
 @Serializable

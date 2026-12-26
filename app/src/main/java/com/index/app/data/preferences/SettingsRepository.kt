@@ -285,6 +285,21 @@ class SettingsRepository(
             store[Keys.YEARLY_MOVIE_GOAL] = prefs.yearlyMovieGoal.coerceAtLeast(0)
             store[Keys.YEARLY_TV_GOAL] = prefs.yearlyTvGoal.coerceAtLeast(0)
             store[Keys.USE_DYNAMIC_COLOR] = prefs.useDynamicColor
+            prefs.useGridView?.let { store[Keys.USE_GRID_VIEW] = it }
+            prefs.tmdbApiKey?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                store[Keys.TMDB_API_KEY] = secretCipher.encrypt(it)
+            }
+            prefs.omdbApiKey?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                store[Keys.OMDB_API_KEY] = secretCipher.encrypt(it)
+            }
+            prefs.hardcoverToken?.let(::stripBearerPrefix)?.takeIf { it.isNotEmpty() }?.let {
+                store[Keys.HARDCOVER_TOKEN] = secretCipher.encrypt(it)
+            }
+            prefs.hardcoverAutoSync?.let { store[Keys.HARDCOVER_AUTO_SYNC] = it }
+            prefs.letterboxdUsername?.trim()?.removePrefix("@")?.takeIf { it.isNotEmpty() }?.let {
+                store[Keys.LETTERBOXD_USERNAME] = it
+            }
+            prefs.radarAlertsEnabled?.let { store[Keys.RADAR_ALERTS_ENABLED] = it }
         }
     }
 
