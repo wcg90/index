@@ -16,7 +16,7 @@ android {
     defaultConfig {
         applicationId = "com.wcg90.index"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         versionCode = 4
         versionName = "1.2.0"
 
