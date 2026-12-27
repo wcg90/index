@@ -282,7 +282,13 @@ fun IndexApp(
                                             tooltip = "Settings",
                                             onClick = { navController.navigate(ROUTE_SETTINGS) },
                                         ) {
-                                            Icon(Icons.Filled.Settings, contentDescription = "Settings")
+                                            if (settings.cloudSyncEnabled && settings.cloudSyncNeedsReauth) {
+                                                BadgedBox(badge = { Badge() }) {
+                                                    Icon(Icons.Filled.Settings, contentDescription = "Settings (Reconnect Drive)")
+                                                }
+                                            } else {
+                                                Icon(Icons.Filled.Settings, contentDescription = "Settings")
+                                            }
                                         }
                                     }
                                 },

@@ -9,6 +9,11 @@ import com.index.app.data.preferences.SettingsRepository
 import com.index.app.data.radar.RadarSyncEngine
 import com.index.app.data.radar.RadarSyncScheduler
 import com.index.app.data.repository.IndexRepository
+import com.index.app.data.sync.CloudSyncManager
+import com.index.app.data.sync.GoogleDriveAppDataClient
+import com.index.app.data.sync.IndexCloudSyncLocalStore
+import com.index.app.data.sync.PlayServicesDriveAuthClient
+import com.index.app.data.sync.WorkManagerCloudSyncScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -18,6 +23,17 @@ class IndexAppContainer(context: Context, val appScope: CoroutineScope) {
     val database: IndexDatabase = IndexDatabase.build(context)
     val settingsRepository: SettingsRepository = SettingsRepository(context)
     val repository: IndexRepository = IndexRepository(database = database)
+    val cloudSyncScheduler: WorkManagerCloudSyncScheduler = WorkManagerCloudSyncScheduler(context)
+    val cloudSyncManager: CloudSyncManager = CloudSyncManager(
+        localStore = IndexCloudSyncLocalStore(
+            repository = repository,
+            settingsRepository = settingsRepository,
+        ),
+        authProvider = PlayServicesDriveAuthClient(context),
+        remoteStore = GoogleDriveAppDataClient(),
+        scheduler = cloudSyncScheduler,
+        appScope = appScope,
+    )
     val safBackupManager: SafBackupManager = SafBackupManager(
         context = context,
         repository = repository,
@@ -37,6 +53,11 @@ class IndexAppContainer(context: Context, val appScope: CoroutineScope) {
         context = context,
         settingsRepository = settingsRepository,
     )
+
+    init {
+        repository.onLocalDataChanged = { cloudSyncManager.onLocalChange() }
+        settingsRepository.onPortableSettingsChanged = { cloudSyncManager.onLocalChange() }
+    }
 }
 
 class IndexApplication : Application() {
@@ -52,6 +73,7 @@ class IndexApplication : Application() {
             container.settingsRepository.migratePlaintextSecretsIfNeeded()
             container.dailyAutoBackupScheduler.syncSchedule()
             container.radarSyncScheduler.syncSchedule()
+            container.cloudSyncManager.syncPeriodicSchedule()
         }
     }
 }

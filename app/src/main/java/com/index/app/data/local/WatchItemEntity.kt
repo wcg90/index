@@ -5,6 +5,7 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.index.app.domain.model.MediaType
 import com.index.app.domain.model.WatchShelf
+import java.util.UUID
 
 @Entity(
     tableName = "watch_items",
@@ -13,6 +14,8 @@ import com.index.app.domain.model.WatchShelf
         Index(value = ["tmdbId", "mediaType"]),
         Index(value = ["imdbId"]),
         Index(value = ["letterboxdGuid"]),
+        Index(value = ["syncId"], unique = true),
+        Index(value = ["deletedAtEpochMs"]),
     ],
 )
 data class WatchItemEntity(
@@ -49,4 +52,7 @@ data class WatchItemEntity(
     val trailerUrl: String? = null,
     val seasonEpisodeCountsJson: String? = null,
     val tagsJson: String? = null,
+    val syncId: String = UUID.randomUUID().toString(),
+    val updatedAtEpochMs: Long = addedAtEpochMs,
+    val deletedAtEpochMs: Long? = null,
 )

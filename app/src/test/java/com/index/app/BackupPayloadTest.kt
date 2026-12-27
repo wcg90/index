@@ -314,4 +314,47 @@ class BackupPayloadTest {
         assertNull(prefs.letterboxdUsername)
         assertNull(prefs.radarAlertsEnabled)
     }
+
+    @Test
+    fun roundTripsOptionalSyncIdAndUpdatedAtEpochMsWhileKeepingLegacyCompatibility() {
+        val book = BookEntity(
+            title = "Exhalation",
+            author = "Ted Chiang",
+            syncId = "sync-book-123",
+            updatedAtEpochMs = 1_720_000_000_000L,
+        )
+        val movie = WatchItemEntity(
+            mediaType = MediaType.MOVIE,
+            title = "Arrival",
+            syncId = "sync-movie-456",
+            updatedAtEpochMs = 1_720_000_100_000L,
+        )
+        val author = FollowedAuthorEntity(
+            name = "Ted Chiang",
+            syncId = "sync-author-789",
+            updatedAtEpochMs = 1_720_000_200_000L,
+        )
+
+        val payload = IndexBackupPayload(
+            schemaVersion = 2,
+            app = "Index",
+            exportedAtUtc = "2026-12-26T12:00:00Z",
+            books = listOf(book.toBackupBook()),
+            watchItems = listOf(movie.toBackupWatchItem()),
+            followedAuthors = listOf(author.toBackupAuthor()),
+        )
+        val encoded = BackupJsonCodec.prettyJson.encodeToString(payload)
+        val decoded = BackupJsonCodec.lenientJson.decodeFromString<IndexBackupPayload>(encoded)
+
+        val restoredBook = decoded.books.single().toEntityOrNull()!!
+        val restoredMovie = decoded.watchItems.single().toEntityOrNull()!!
+        val restoredAuthor = decoded.followedAuthors.single().toEntityOrNull()!!
+
+        assertEquals("sync-book-123", restoredBook.syncId)
+        assertEquals(1_720_000_000_000L, restoredBook.updatedAtEpochMs)
+        assertEquals("sync-movie-456", restoredMovie.syncId)
+        assertEquals(1_720_000_100_000L, restoredMovie.updatedAtEpochMs)
+        assertEquals("sync-author-789", restoredAuthor.syncId)
+        assertEquals(1_720_000_200_000L, restoredAuthor.updatedAtEpochMs)
+    }
 }

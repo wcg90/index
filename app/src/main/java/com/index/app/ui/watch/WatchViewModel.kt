@@ -384,7 +384,7 @@ class WatchViewModel(
         lastDeletedItem = null
         canUndoDelete.value = false
         viewModelScope.launch {
-            repository.saveWatchItem(toRestore.copy(id = 0))
+            repository.saveWatchItem(toRestore.copy(id = 0, deletedAtEpochMs = null))
             statusMessage.value = "Restored ${toRestore.title}"
         }
     }

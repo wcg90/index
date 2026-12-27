@@ -11,6 +11,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.index.app.data.backup.BackupPreferences
 import com.index.app.data.remote.HttpClientFactory
+import com.index.app.data.sync.SyncPreferences
+import com.index.app.data.sync.TimestampedValue
 import com.index.app.domain.model.ConfiguredLibbyLibrary
 import com.index.app.domain.model.RadarFrequency
 import com.index.app.domain.model.StreamingCatalog
@@ -19,6 +21,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import java.util.Locale
+import java.util.UUID
 
 private val Context.indexDataStore: DataStore<Preferences> by preferencesDataStore(name = "index_settings")
 
@@ -48,15 +51,33 @@ data class UserSettings(
     val autoBackupMinute: Int = 0,
     val lastAutoBackupAt: Long? = null,
     val lastAutoBackupError: String? = null,
+    val cloudSyncEnabled: Boolean = false,
+    val cloudSyncAccountEmail: String? = null,
+    val cloudSyncApiKeysEnabled: Boolean = false,
+    val cloudSyncLastSyncedAt: Long? = null,
+    val cloudSyncLastError: String? = null,
+    val cloudSyncNeedsReauth: Boolean = false,
+    val cloudSyncRemoteFileId: String? = null,
+    val cloudSyncLastHeadRevisionId: String? = null,
+    val cloudSyncPendingPush: Boolean = false,
 ) {
     val hasAutoBackupTarget: Boolean
         get() = !autoBackupUri.isNullOrBlank()
+
+    val isCloudSyncConnected: Boolean
+        get() = !cloudSyncAccountEmail.isNullOrBlank()
 }
 
 class SettingsRepository(
     private val context: Context,
     private val secretCipher: SecretCipher = AndroidKeystoreSecretCipher(),
 ) {
+
+    var onPortableSettingsChanged: (() -> Unit)? = null
+
+    private fun notifyPortableSettingsChanged() {
+        onPortableSettingsChanged?.invoke()
+    }
 
     private object Keys {
         val TMDB_API_KEY = stringPreferencesKey("tmdb_api_key")
@@ -84,6 +105,31 @@ class SettingsRepository(
         val AUTO_BACKUP_MINUTE = intPreferencesKey("auto_backup_minute")
         val LAST_AUTO_BACKUP_AT = longPreferencesKey("last_auto_backup_at")
         val LAST_AUTO_BACKUP_ERROR = stringPreferencesKey("last_auto_backup_error")
+        val CLOUD_SYNC_ENABLED = booleanPreferencesKey("cloud_sync_enabled")
+        val CLOUD_SYNC_ACCOUNT_EMAIL = stringPreferencesKey("cloud_sync_account_email")
+        val CLOUD_SYNC_API_KEYS_ENABLED = booleanPreferencesKey("cloud_sync_api_keys_enabled")
+        val CLOUD_SYNC_LAST_SYNCED_AT = longPreferencesKey("cloud_sync_last_synced_at")
+        val CLOUD_SYNC_LAST_ERROR = stringPreferencesKey("cloud_sync_last_error")
+        val CLOUD_SYNC_NEEDS_REAUTH = booleanPreferencesKey("cloud_sync_needs_reauth")
+        val CLOUD_SYNC_REMOTE_FILE_ID = stringPreferencesKey("cloud_sync_remote_file_id")
+        val CLOUD_SYNC_LAST_HEAD_REVISION_ID = stringPreferencesKey("cloud_sync_last_head_revision_id")
+        val CLOUD_SYNC_PENDING_PUSH = booleanPreferencesKey("cloud_sync_pending_push")
+        val CLOUD_SYNC_DEVICE_ID = stringPreferencesKey("cloud_sync_device_id")
+        val PORTABLE_PREF_TIMESTAMPS_JSON = stringPreferencesKey("portable_pref_timestamps_json")
+    }
+
+    private object SyncPrefKeys {
+        const val STREAMING_PROVIDERS = "selected_streaming_provider_ids"
+        const val LIBBY_LIBRARIES = "libby_libraries"
+        const val YEARLY_BOOK_GOAL = "yearly_book_goal"
+        const val YEARLY_MOVIE_GOAL = "yearly_movie_goal"
+        const val YEARLY_TV_GOAL = "yearly_tv_goal"
+        const val RADAR_FREQUENCY = "radar_frequency"
+        const val LETTERBOXD_USERNAME = "letterboxd_username"
+        const val HARDCOVER_AUTO_SYNC = "hardcover_auto_sync"
+        const val TMDB_API_KEY = "tmdb_api_key"
+        const val OMDB_API_KEY = "omdb_api_key"
+        const val HARDCOVER_TOKEN = "hardcover_token"
     }
 
     val settingsFlow: Flow<UserSettings> = context.indexDataStore.data.map { prefs ->
@@ -142,6 +188,15 @@ class SettingsRepository(
             autoBackupMinute = (prefs[Keys.AUTO_BACKUP_MINUTE] ?: 0).coerceIn(0, 59),
             lastAutoBackupAt = prefs[Keys.LAST_AUTO_BACKUP_AT],
             lastAutoBackupError = prefs[Keys.LAST_AUTO_BACKUP_ERROR],
+            cloudSyncEnabled = prefs[Keys.CLOUD_SYNC_ENABLED] ?: false,
+            cloudSyncAccountEmail = prefs[Keys.CLOUD_SYNC_ACCOUNT_EMAIL],
+            cloudSyncApiKeysEnabled = prefs[Keys.CLOUD_SYNC_API_KEYS_ENABLED] ?: false,
+            cloudSyncLastSyncedAt = prefs[Keys.CLOUD_SYNC_LAST_SYNCED_AT],
+            cloudSyncLastError = prefs[Keys.CLOUD_SYNC_LAST_ERROR],
+            cloudSyncNeedsReauth = prefs[Keys.CLOUD_SYNC_NEEDS_REAUTH] ?: false,
+            cloudSyncRemoteFileId = prefs[Keys.CLOUD_SYNC_REMOTE_FILE_ID],
+            cloudSyncLastHeadRevisionId = prefs[Keys.CLOUD_SYNC_LAST_HEAD_REVISION_ID],
+            cloudSyncPendingPush = prefs[Keys.CLOUD_SYNC_PENDING_PUSH] ?: false,
         )
     }
 
@@ -165,41 +220,70 @@ class SettingsRepository(
 
     suspend fun setTmdbApiKey(key: String) {
         val clean = key.trim()
-        context.indexDataStore.edit {
-            it[Keys.TMDB_API_KEY] = if (clean.isEmpty()) "" else secretCipher.encrypt(clean)
+        val now = System.currentTimeMillis()
+        var notify = false
+        context.indexDataStore.edit { prefs ->
+            prefs[Keys.TMDB_API_KEY] = if (clean.isEmpty()) "" else secretCipher.encrypt(clean)
+            stampPref(prefs, SyncPrefKeys.TMDB_API_KEY, now)
+            notify = prefs[Keys.CLOUD_SYNC_API_KEYS_ENABLED] ?: false
         }
+        if (notify) notifyPortableSettingsChanged()
     }
 
     suspend fun setOmdbApiKey(key: String) {
         val clean = key.trim()
-        context.indexDataStore.edit {
-            it[Keys.OMDB_API_KEY] = if (clean.isEmpty()) "" else secretCipher.encrypt(clean)
+        val now = System.currentTimeMillis()
+        var notify = false
+        context.indexDataStore.edit { prefs ->
+            prefs[Keys.OMDB_API_KEY] = if (clean.isEmpty()) "" else secretCipher.encrypt(clean)
+            stampPref(prefs, SyncPrefKeys.OMDB_API_KEY, now)
+            notify = prefs[Keys.CLOUD_SYNC_API_KEYS_ENABLED] ?: false
         }
+        if (notify) notifyPortableSettingsChanged()
     }
 
     suspend fun setHardcoverToken(token: String) {
         val clean = stripBearerPrefix(token)
-        context.indexDataStore.edit {
-            it[Keys.HARDCOVER_TOKEN] = if (clean.isEmpty()) "" else secretCipher.encrypt(clean)
+        val now = System.currentTimeMillis()
+        var notify = false
+        context.indexDataStore.edit { prefs ->
+            prefs[Keys.HARDCOVER_TOKEN] = if (clean.isEmpty()) "" else secretCipher.encrypt(clean)
+            stampPref(prefs, SyncPrefKeys.HARDCOVER_TOKEN, now)
+            notify = prefs[Keys.CLOUD_SYNC_API_KEYS_ENABLED] ?: false
         }
+        if (notify) notifyPortableSettingsChanged()
     }
 
     suspend fun setHardcoverAutoSync(enabled: Boolean) {
-        context.indexDataStore.edit { it[Keys.HARDCOVER_AUTO_SYNC] = enabled }
+        val now = System.currentTimeMillis()
+        context.indexDataStore.edit {
+            it[Keys.HARDCOVER_AUTO_SYNC] = enabled
+            stampPref(it, SyncPrefKeys.HARDCOVER_AUTO_SYNC, now)
+        }
+        notifyPortableSettingsChanged()
     }
 
     suspend fun setLetterboxdUsername(username: String) {
-        context.indexDataStore.edit { it[Keys.LETTERBOXD_USERNAME] = username.trim().removePrefix("@") }
+        val now = System.currentTimeMillis()
+        context.indexDataStore.edit {
+            it[Keys.LETTERBOXD_USERNAME] = username.trim().removePrefix("@")
+            stampPref(it, SyncPrefKeys.LETTERBOXD_USERNAME, now)
+        }
+        notifyPortableSettingsChanged()
     }
 
     suspend fun setSelectedStreamingProviderIds(ids: Set<Int>) {
+        val now = System.currentTimeMillis()
         context.indexDataStore.edit {
             it[Keys.STREAMING_PROVIDER_IDS] = ids.sorted().joinToString(",")
+            stampPref(it, SyncPrefKeys.STREAMING_PROVIDERS, now)
         }
+        notifyPortableSettingsChanged()
     }
 
     suspend fun setLibbyPinesKey(key: String) {
         val clean = key.trim().ifBlank { "gadd" }
+        val now = System.currentTimeMillis()
         context.indexDataStore.edit { prefs ->
             prefs[Keys.LIBBY_PINES_KEY] = clean
             val existing = prefs[Keys.LIBBY_LIBRARIES_JSON]?.let(::decodeLibbyLibraries)
@@ -209,11 +293,14 @@ class SettingsRepository(
                 updated[0] = updated[0].copy(key = clean.lowercase(Locale.ROOT))
                 prefs[Keys.LIBBY_LIBRARIES_JSON] = encodeLibbyLibraries(updated)
             }
+            stampPref(prefs, SyncPrefKeys.LIBBY_LIBRARIES, now)
         }
+        notifyPortableSettingsChanged()
     }
 
     suspend fun setLibbyFultonKey(key: String) {
         val clean = key.trim().ifBlank { "afpls" }
+        val now = System.currentTimeMillis()
         context.indexDataStore.edit { prefs ->
             prefs[Keys.LIBBY_FULTON_KEY] = clean
             val existing = prefs[Keys.LIBBY_LIBRARIES_JSON]?.let(::decodeLibbyLibraries)
@@ -223,7 +310,9 @@ class SettingsRepository(
                 updated[1] = updated[1].copy(key = clean.lowercase(Locale.ROOT))
                 prefs[Keys.LIBBY_LIBRARIES_JSON] = encodeLibbyLibraries(updated)
             }
+            stampPref(prefs, SyncPrefKeys.LIBBY_LIBRARIES, now)
         }
+        notifyPortableSettingsChanged()
     }
 
     suspend fun setLibbyLibraries(libraries: List<ConfiguredLibbyLibrary>) {
@@ -236,15 +325,23 @@ class SettingsRepository(
             }
             .filter { it.key.isNotEmpty() }
             .distinctBy { it.key }
+        val now = System.currentTimeMillis()
         context.indexDataStore.edit { prefs ->
             prefs[Keys.LIBBY_LIBRARIES_JSON] = encodeLibbyLibraries(sanitized)
             sanitized.getOrNull(0)?.let { prefs[Keys.LIBBY_PINES_KEY] = it.key }
             sanitized.getOrNull(1)?.let { prefs[Keys.LIBBY_FULTON_KEY] = it.key }
+            stampPref(prefs, SyncPrefKeys.LIBBY_LIBRARIES, now)
         }
+        notifyPortableSettingsChanged()
     }
 
     suspend fun setRadarFrequency(frequency: RadarFrequency) {
-        context.indexDataStore.edit { it[Keys.RADAR_FREQUENCY] = frequency.name }
+        val now = System.currentTimeMillis()
+        context.indexDataStore.edit {
+            it[Keys.RADAR_FREQUENCY] = frequency.name
+            stampPref(it, SyncPrefKeys.RADAR_FREQUENCY, now)
+        }
+        notifyPortableSettingsChanged()
     }
 
     suspend fun setRadarAlertsEnabled(enabled: Boolean) {
@@ -252,16 +349,23 @@ class SettingsRepository(
     }
 
     suspend fun setYearlyGoals(books: Int, movies: Int, tv: Int) {
+        val now = System.currentTimeMillis()
         context.indexDataStore.edit { prefs ->
             prefs[Keys.YEARLY_BOOK_GOAL] = books.coerceAtLeast(0)
             prefs[Keys.YEARLY_MOVIE_GOAL] = movies.coerceAtLeast(0)
             prefs[Keys.YEARLY_TV_GOAL] = tv.coerceAtLeast(0)
+            stampPref(prefs, SyncPrefKeys.YEARLY_BOOK_GOAL, now)
+            stampPref(prefs, SyncPrefKeys.YEARLY_MOVIE_GOAL, now)
+            stampPref(prefs, SyncPrefKeys.YEARLY_TV_GOAL, now)
         }
+        notifyPortableSettingsChanged()
     }
 
     suspend fun applyRestoredPreferences(prefs: BackupPreferences) {
+        val now = System.currentTimeMillis()
         context.indexDataStore.edit { store ->
             store[Keys.STREAMING_PROVIDER_IDS] = prefs.selectedStreamingProviderIds.sorted().joinToString(",")
+            stampPref(store, SyncPrefKeys.STREAMING_PROVIDERS, now)
             val sanitizedLibs = prefs.libbyLibraries
                 .map {
                     ConfiguredLibbyLibrary(
@@ -275,32 +379,45 @@ class SettingsRepository(
                 store[Keys.LIBBY_LIBRARIES_JSON] = encodeLibbyLibraries(sanitizedLibs)
                 sanitizedLibs.getOrNull(0)?.let { store[Keys.LIBBY_PINES_KEY] = it.key }
                 sanitizedLibs.getOrNull(1)?.let { store[Keys.LIBBY_FULTON_KEY] = it.key }
+                stampPref(store, SyncPrefKeys.LIBBY_LIBRARIES, now)
             }
             prefs.radarFrequency?.let { freqName ->
                 runCatching { RadarFrequency.valueOf(freqName) }.getOrNull()?.let {
                     store[Keys.RADAR_FREQUENCY] = it.name
+                    stampPref(store, SyncPrefKeys.RADAR_FREQUENCY, now)
                 }
             }
             store[Keys.YEARLY_BOOK_GOAL] = prefs.yearlyBookGoal.coerceAtLeast(0)
             store[Keys.YEARLY_MOVIE_GOAL] = prefs.yearlyMovieGoal.coerceAtLeast(0)
             store[Keys.YEARLY_TV_GOAL] = prefs.yearlyTvGoal.coerceAtLeast(0)
+            stampPref(store, SyncPrefKeys.YEARLY_BOOK_GOAL, now)
+            stampPref(store, SyncPrefKeys.YEARLY_MOVIE_GOAL, now)
+            stampPref(store, SyncPrefKeys.YEARLY_TV_GOAL, now)
             store[Keys.USE_DYNAMIC_COLOR] = prefs.useDynamicColor
             prefs.useGridView?.let { store[Keys.USE_GRID_VIEW] = it }
             prefs.tmdbApiKey?.trim()?.takeIf { it.isNotEmpty() }?.let {
                 store[Keys.TMDB_API_KEY] = secretCipher.encrypt(it)
+                stampPref(store, SyncPrefKeys.TMDB_API_KEY, now)
             }
             prefs.omdbApiKey?.trim()?.takeIf { it.isNotEmpty() }?.let {
                 store[Keys.OMDB_API_KEY] = secretCipher.encrypt(it)
+                stampPref(store, SyncPrefKeys.OMDB_API_KEY, now)
             }
             prefs.hardcoverToken?.let(::stripBearerPrefix)?.takeIf { it.isNotEmpty() }?.let {
                 store[Keys.HARDCOVER_TOKEN] = secretCipher.encrypt(it)
+                stampPref(store, SyncPrefKeys.HARDCOVER_TOKEN, now)
             }
-            prefs.hardcoverAutoSync?.let { store[Keys.HARDCOVER_AUTO_SYNC] = it }
+            prefs.hardcoverAutoSync?.let {
+                store[Keys.HARDCOVER_AUTO_SYNC] = it
+                stampPref(store, SyncPrefKeys.HARDCOVER_AUTO_SYNC, now)
+            }
             prefs.letterboxdUsername?.trim()?.removePrefix("@")?.takeIf { it.isNotEmpty() }?.let {
                 store[Keys.LETTERBOXD_USERNAME] = it
+                stampPref(store, SyncPrefKeys.LETTERBOXD_USERNAME, now)
             }
             prefs.radarAlertsEnabled?.let { store[Keys.RADAR_ALERTS_ENABLED] = it }
         }
+        notifyPortableSettingsChanged()
     }
 
     suspend fun recordRadarSyncTimestamp(timestampMillis: Long) {
@@ -359,6 +476,228 @@ class SettingsRepository(
         context.indexDataStore.edit { prefs ->
             prefs[Keys.LAST_AUTO_BACKUP_ERROR] = message
         }
+    }
+
+    // --- Cloud Sync state & portable preferences ---
+
+    suspend fun getOrCreateDeviceId(): String {
+        val current = context.indexDataStore.data.first()[Keys.CLOUD_SYNC_DEVICE_ID]
+        if (!current.isNullOrBlank()) return current
+        val generated = UUID.randomUUID().toString()
+        context.indexDataStore.edit { prefs ->
+            if (prefs[Keys.CLOUD_SYNC_DEVICE_ID].isNullOrBlank()) {
+                prefs[Keys.CLOUD_SYNC_DEVICE_ID] = generated
+            }
+        }
+        return context.indexDataStore.data.first()[Keys.CLOUD_SYNC_DEVICE_ID] ?: generated
+    }
+
+    suspend fun getPortableSyncPreferences(): SyncPreferences {
+        val rawPrefs = context.indexDataStore.data.first()
+        val settings = getSnapshot()
+        val timestamps = decodeTimestamps(rawPrefs[Keys.PORTABLE_PREF_TIMESTAMPS_JSON])
+
+        return SyncPreferences(
+            selectedStreamingProviderIds = TimestampedValue(
+                value = settings.selectedStreamingProviderIds.sorted(),
+                updatedAtEpochMs = timestamps[SyncPrefKeys.STREAMING_PROVIDERS] ?: 0L,
+            ),
+            libbyLibraries = TimestampedValue(
+                value = settings.libbyLibraries,
+                updatedAtEpochMs = timestamps[SyncPrefKeys.LIBBY_LIBRARIES] ?: 0L,
+            ),
+            yearlyBookGoal = TimestampedValue(
+                value = settings.yearlyBookGoal,
+                updatedAtEpochMs = timestamps[SyncPrefKeys.YEARLY_BOOK_GOAL] ?: 0L,
+            ),
+            yearlyMovieGoal = TimestampedValue(
+                value = settings.yearlyMovieGoal,
+                updatedAtEpochMs = timestamps[SyncPrefKeys.YEARLY_MOVIE_GOAL] ?: 0L,
+            ),
+            yearlyTvGoal = TimestampedValue(
+                value = settings.yearlyTvGoal,
+                updatedAtEpochMs = timestamps[SyncPrefKeys.YEARLY_TV_GOAL] ?: 0L,
+            ),
+            radarFrequency = TimestampedValue(
+                value = settings.radarFrequency.name,
+                updatedAtEpochMs = timestamps[SyncPrefKeys.RADAR_FREQUENCY] ?: 0L,
+            ),
+            letterboxdUsername = TimestampedValue(
+                value = settings.letterboxdUsername,
+                updatedAtEpochMs = timestamps[SyncPrefKeys.LETTERBOXD_USERNAME] ?: 0L,
+            ),
+            hardcoverAutoSync = TimestampedValue(
+                value = settings.hardcoverAutoSync,
+                updatedAtEpochMs = timestamps[SyncPrefKeys.HARDCOVER_AUTO_SYNC] ?: 0L,
+            ),
+            tmdbApiKey = TimestampedValue(
+                value = settings.tmdbApiKey,
+                updatedAtEpochMs = timestamps[SyncPrefKeys.TMDB_API_KEY] ?: 0L,
+            ),
+            omdbApiKey = TimestampedValue(
+                value = settings.omdbApiKey,
+                updatedAtEpochMs = timestamps[SyncPrefKeys.OMDB_API_KEY] ?: 0L,
+            ),
+            hardcoverToken = TimestampedValue(
+                value = settings.hardcoverToken,
+                updatedAtEpochMs = timestamps[SyncPrefKeys.HARDCOVER_TOKEN] ?: 0L,
+            ),
+        )
+    }
+
+    suspend fun applySyncedPortablePreferences(
+        merged: SyncPreferences,
+        applyApiKeys: Boolean,
+    ) {
+        context.indexDataStore.edit { store ->
+            val timestamps = decodeTimestamps(store[Keys.PORTABLE_PREF_TIMESTAMPS_JSON]).toMutableMap()
+
+            merged.selectedStreamingProviderIds?.let { tv ->
+                store[Keys.STREAMING_PROVIDER_IDS] = tv.value.sorted().distinct().joinToString(",")
+                timestamps[SyncPrefKeys.STREAMING_PROVIDERS] = tv.updatedAtEpochMs
+            }
+            merged.libbyLibraries?.let { tv ->
+                val sanitizedLibs = tv.value
+                    .map {
+                        ConfiguredLibbyLibrary(
+                            key = it.key.trim().lowercase(Locale.ROOT),
+                            displayName = it.displayName.trim().ifBlank { it.key.trim() },
+                        )
+                    }
+                    .filter { it.key.isNotEmpty() }
+                    .distinctBy { it.key }
+                store[Keys.LIBBY_LIBRARIES_JSON] = encodeLibbyLibraries(sanitizedLibs)
+                sanitizedLibs.getOrNull(0)?.let { store[Keys.LIBBY_PINES_KEY] = it.key }
+                sanitizedLibs.getOrNull(1)?.let { store[Keys.LIBBY_FULTON_KEY] = it.key }
+                timestamps[SyncPrefKeys.LIBBY_LIBRARIES] = tv.updatedAtEpochMs
+            }
+            merged.yearlyBookGoal?.let { tv ->
+                store[Keys.YEARLY_BOOK_GOAL] = tv.value.coerceAtLeast(0)
+                timestamps[SyncPrefKeys.YEARLY_BOOK_GOAL] = tv.updatedAtEpochMs
+            }
+            merged.yearlyMovieGoal?.let { tv ->
+                store[Keys.YEARLY_MOVIE_GOAL] = tv.value.coerceAtLeast(0)
+                timestamps[SyncPrefKeys.YEARLY_MOVIE_GOAL] = tv.updatedAtEpochMs
+            }
+            merged.yearlyTvGoal?.let { tv ->
+                store[Keys.YEARLY_TV_GOAL] = tv.value.coerceAtLeast(0)
+                timestamps[SyncPrefKeys.YEARLY_TV_GOAL] = tv.updatedAtEpochMs
+            }
+            merged.radarFrequency?.let { tv ->
+                runCatching { RadarFrequency.valueOf(tv.value) }.getOrNull()?.let {
+                    store[Keys.RADAR_FREQUENCY] = it.name
+                    timestamps[SyncPrefKeys.RADAR_FREQUENCY] = tv.updatedAtEpochMs
+                }
+            }
+            merged.letterboxdUsername?.let { tv ->
+                store[Keys.LETTERBOXD_USERNAME] = tv.value.trim().removePrefix("@")
+                timestamps[SyncPrefKeys.LETTERBOXD_USERNAME] = tv.updatedAtEpochMs
+            }
+            merged.hardcoverAutoSync?.let { tv ->
+                store[Keys.HARDCOVER_AUTO_SYNC] = tv.value
+                timestamps[SyncPrefKeys.HARDCOVER_AUTO_SYNC] = tv.updatedAtEpochMs
+            }
+
+            if (applyApiKeys) {
+                merged.tmdbApiKey?.let { tv ->
+                    val clean = tv.value.trim()
+                    store[Keys.TMDB_API_KEY] = if (clean.isEmpty()) "" else secretCipher.encrypt(clean)
+                    timestamps[SyncPrefKeys.TMDB_API_KEY] = tv.updatedAtEpochMs
+                }
+                merged.omdbApiKey?.let { tv ->
+                    val clean = tv.value.trim()
+                    store[Keys.OMDB_API_KEY] = if (clean.isEmpty()) "" else secretCipher.encrypt(clean)
+                    timestamps[SyncPrefKeys.OMDB_API_KEY] = tv.updatedAtEpochMs
+                }
+                merged.hardcoverToken?.let { tv ->
+                    val clean = stripBearerPrefix(tv.value)
+                    store[Keys.HARDCOVER_TOKEN] = if (clean.isEmpty()) "" else secretCipher.encrypt(clean)
+                    timestamps[SyncPrefKeys.HARDCOVER_TOKEN] = tv.updatedAtEpochMs
+                }
+            }
+
+            store[Keys.PORTABLE_PREF_TIMESTAMPS_JSON] = HttpClientFactory.json.encodeToString(timestamps)
+        }
+    }
+
+    suspend fun setCloudSyncConnected(email: String, enabled: Boolean) {
+        context.indexDataStore.edit { prefs ->
+            prefs[Keys.CLOUD_SYNC_ACCOUNT_EMAIL] = email
+            prefs[Keys.CLOUD_SYNC_ENABLED] = enabled
+            prefs[Keys.CLOUD_SYNC_NEEDS_REAUTH] = false
+            prefs.remove(Keys.CLOUD_SYNC_LAST_ERROR)
+        }
+    }
+
+    suspend fun setCloudSyncEnabled(enabled: Boolean) {
+        context.indexDataStore.edit { prefs ->
+            prefs[Keys.CLOUD_SYNC_ENABLED] = enabled
+            if (!enabled) prefs.remove(Keys.CLOUD_SYNC_LAST_ERROR)
+        }
+    }
+
+    suspend fun setCloudSyncApiKeysEnabled(enabled: Boolean) {
+        context.indexDataStore.edit { prefs ->
+            prefs[Keys.CLOUD_SYNC_API_KEYS_ENABLED] = enabled
+        }
+    }
+
+    suspend fun disconnectCloudSync() {
+        context.indexDataStore.edit { prefs ->
+            prefs[Keys.CLOUD_SYNC_ENABLED] = false
+            prefs.remove(Keys.CLOUD_SYNC_ACCOUNT_EMAIL)
+            prefs.remove(Keys.CLOUD_SYNC_LAST_SYNCED_AT)
+            prefs.remove(Keys.CLOUD_SYNC_LAST_ERROR)
+            prefs[Keys.CLOUD_SYNC_NEEDS_REAUTH] = false
+            prefs.remove(Keys.CLOUD_SYNC_REMOTE_FILE_ID)
+            prefs.remove(Keys.CLOUD_SYNC_LAST_HEAD_REVISION_ID)
+            prefs[Keys.CLOUD_SYNC_PENDING_PUSH] = false
+        }
+    }
+
+    suspend fun markCloudSyncPendingPush(pending: Boolean) {
+        context.indexDataStore.edit { prefs ->
+            prefs[Keys.CLOUD_SYNC_PENDING_PUSH] = pending
+        }
+    }
+
+    suspend fun recordCloudSyncSuccess(
+        timestampMillis: Long,
+        remoteFileId: String?,
+        headRevisionId: String?,
+    ) {
+        context.indexDataStore.edit { prefs ->
+            prefs[Keys.CLOUD_SYNC_LAST_SYNCED_AT] = timestampMillis
+            prefs[Keys.CLOUD_SYNC_PENDING_PUSH] = false
+            prefs[Keys.CLOUD_SYNC_NEEDS_REAUTH] = false
+            prefs.remove(Keys.CLOUD_SYNC_LAST_ERROR)
+            if (!remoteFileId.isNullOrBlank()) prefs[Keys.CLOUD_SYNC_REMOTE_FILE_ID] = remoteFileId
+            if (!headRevisionId.isNullOrBlank()) prefs[Keys.CLOUD_SYNC_LAST_HEAD_REVISION_ID] = headRevisionId
+        }
+    }
+
+    suspend fun recordCloudSyncError(message: String, needsReauth: Boolean = false) {
+        context.indexDataStore.edit { prefs ->
+            prefs[Keys.CLOUD_SYNC_LAST_ERROR] = message
+            prefs[Keys.CLOUD_SYNC_NEEDS_REAUTH] = needsReauth
+        }
+    }
+
+    private fun stampPref(
+        prefs: androidx.datastore.preferences.core.MutablePreferences,
+        key: String,
+        timestampMillis: Long,
+    ) {
+        val map = decodeTimestamps(prefs[Keys.PORTABLE_PREF_TIMESTAMPS_JSON]).toMutableMap()
+        map[key] = timestampMillis
+        prefs[Keys.PORTABLE_PREF_TIMESTAMPS_JSON] = HttpClientFactory.json.encodeToString(map)
+    }
+
+    private fun decodeTimestamps(rawJson: String?): Map<String, Long> {
+        if (rawJson.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            HttpClientFactory.json.decodeFromString<Map<String, Long>>(rawJson)
+        }.getOrDefault(emptyMap())
     }
 
     private fun decryptSecret(stored: String?): String =

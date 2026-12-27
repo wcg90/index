@@ -12,6 +12,7 @@ import com.index.app.domain.model.WatchShelf
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import java.util.UUID
 
 data class RestoreSummary(
     val restoredBooks: Int,
@@ -69,6 +70,8 @@ data class BackupBook(
     @SerialName("tags_json") val tagsJson: String? = null,
     @SerialName("libby_availability_map_json") val libbyAvailabilityMapJson: String? = null,
     @SerialName("metadata_updated_at_epoch_ms") val metadataUpdatedAtEpochMs: Long? = null,
+    @SerialName("sync_id") val syncId: String? = null,
+    @SerialName("updated_at_epoch_ms") val updatedAtEpochMs: Long? = null,
 )
 
 @Serializable
@@ -104,6 +107,8 @@ data class BackupWatchItem(
     @SerialName("trailer_url") val trailerUrl: String? = null,
     @SerialName("season_episode_counts_json") val seasonEpisodeCountsJson: String? = null,
     @SerialName("tags_json") val tagsJson: String? = null,
+    @SerialName("sync_id") val syncId: String? = null,
+    @SerialName("updated_at_epoch_ms") val updatedAtEpochMs: Long? = null,
 )
 
 @Serializable
@@ -114,6 +119,8 @@ data class BackupFollowedAuthor(
     @SerialName("latest_known_book_title") val latestKnownBookTitle: String? = null,
     @SerialName("latest_known_release_date") val latestKnownReleaseDate: String? = null,
     @SerialName("last_checked_at_epoch_ms") val lastCheckedAtEpochMs: Long? = null,
+    @SerialName("sync_id") val syncId: String? = null,
+    @SerialName("updated_at_epoch_ms") val updatedAtEpochMs: Long? = null,
 )
 
 @Serializable
@@ -177,12 +184,15 @@ fun BookEntity.toBackupBook(): BackupBook = BackupBook(
     tagsJson = tagsJson,
     libbyAvailabilityMapJson = libbyAvailabilityMapJson,
     metadataUpdatedAtEpochMs = metadataUpdatedAtEpochMs,
+    syncId = syncId,
+    updatedAtEpochMs = updatedAtEpochMs,
 )
 
 fun BackupBook.toEntityOrNull(): BookEntity? {
     if (title.isBlank()) return null
     val parsedShelf = runCatching { BookShelf.valueOf(shelf) }.getOrNull() ?: BookShelf.BACKLOG
     val parsedFormat = runCatching { BookFormat.valueOf(preferredFormat) }.getOrNull() ?: BookFormat.KINDLE
+    val addedAt = if (addedAtEpochMs > 0L) addedAtEpochMs else System.currentTimeMillis()
     return BookEntity(
         title = title.trim(),
         author = author.trim(),
@@ -206,7 +216,7 @@ fun BackupBook.toEntityOrNull(): BookEntity? {
         libbyFultonAvailabilityJson = libbyFultonAvailabilityJson,
         libbyCheckedAtEpochMs = libbyCheckedAtEpochMs,
         notes = notes,
-        addedAtEpochMs = if (addedAtEpochMs > 0L) addedAtEpochMs else System.currentTimeMillis(),
+        addedAtEpochMs = addedAt,
         finishedAtEpochMs = finishedAtEpochMs,
         currentPage = currentPage,
         startedAtEpochMs = startedAtEpochMs,
@@ -215,6 +225,9 @@ fun BackupBook.toEntityOrNull(): BookEntity? {
         tagsJson = tagsJson,
         libbyAvailabilityMapJson = libbyAvailabilityMapJson,
         metadataUpdatedAtEpochMs = metadataUpdatedAtEpochMs,
+        syncId = syncId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
+        updatedAtEpochMs = updatedAtEpochMs?.takeIf { it > 0L } ?: addedAt,
+        deletedAtEpochMs = null,
     )
 }
 
@@ -250,12 +263,15 @@ fun WatchItemEntity.toBackupWatchItem(): BackupWatchItem = BackupWatchItem(
     trailerUrl = trailerUrl,
     seasonEpisodeCountsJson = seasonEpisodeCountsJson,
     tagsJson = tagsJson,
+    syncId = syncId,
+    updatedAtEpochMs = updatedAtEpochMs,
 )
 
 fun BackupWatchItem.toEntityOrNull(): WatchItemEntity? {
     if (title.isBlank()) return null
     val parsedType = runCatching { MediaType.valueOf(mediaType) }.getOrNull() ?: return null
     val parsedShelf = runCatching { WatchShelf.valueOf(shelf) }.getOrNull() ?: WatchShelf.WATCHLIST
+    val addedAt = if (addedAtEpochMs > 0L) addedAtEpochMs else System.currentTimeMillis()
     return WatchItemEntity(
         mediaType = parsedType,
         tmdbId = tmdbId,
@@ -279,7 +295,7 @@ fun BackupWatchItem.toEntityOrNull(): WatchItemEntity? {
         letterboxdGuid = letterboxdGuid,
         nextReleaseDate = nextReleaseDate,
         notes = notes,
-        addedAtEpochMs = if (addedAtEpochMs > 0L) addedAtEpochMs else System.currentTimeMillis(),
+        addedAtEpochMs = addedAt,
         watchedAtEpochMs = watchedAtEpochMs,
         metadataUpdatedAtEpochMs = metadataUpdatedAtEpochMs,
         overview = overview,
@@ -288,6 +304,9 @@ fun BackupWatchItem.toEntityOrNull(): WatchItemEntity? {
         trailerUrl = trailerUrl,
         seasonEpisodeCountsJson = seasonEpisodeCountsJson,
         tagsJson = tagsJson,
+        syncId = syncId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
+        updatedAtEpochMs = updatedAtEpochMs?.takeIf { it > 0L } ?: addedAt,
+        deletedAtEpochMs = null,
     )
 }
 
@@ -298,6 +317,8 @@ fun FollowedAuthorEntity.toBackupAuthor(): BackupFollowedAuthor = BackupFollowed
     latestKnownBookTitle = latestKnownBookTitle,
     latestKnownReleaseDate = latestKnownReleaseDate,
     lastCheckedAtEpochMs = lastCheckedAtEpochMs,
+    syncId = syncId,
+    updatedAtEpochMs = updatedAtEpochMs,
 )
 
 fun BackupFollowedAuthor.toEntityOrNull(): FollowedAuthorEntity? {
@@ -309,5 +330,8 @@ fun BackupFollowedAuthor.toEntityOrNull(): FollowedAuthorEntity? {
         latestKnownBookTitle = latestKnownBookTitle,
         latestKnownReleaseDate = latestKnownReleaseDate,
         lastCheckedAtEpochMs = lastCheckedAtEpochMs,
+        syncId = syncId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
+        updatedAtEpochMs = updatedAtEpochMs?.takeIf { it > 0L } ?: System.currentTimeMillis(),
+        deletedAtEpochMs = null,
     )
 }

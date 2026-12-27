@@ -432,7 +432,7 @@ class BooksViewModel(
         lastDeletedBook = null
         canUndoDelete.value = false
         viewModelScope.launch {
-            repository.saveBook(toRestore.copy(id = 0))
+            repository.saveBook(toRestore.copy(id = 0, deletedAtEpochMs = null))
             statusMessage.value = "Restored ${toRestore.title}"
         }
     }

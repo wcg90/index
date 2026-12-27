@@ -68,3 +68,4 @@
 -dontwarn org.openjsse.**
 -dontwarn org.bouncycastle.**
 -dontwarn kotlinx.coroutines.debug.**
+-dontwarn com.google.android.gms.**

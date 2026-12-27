@@ -1,6 +1,8 @@
 package com.index.app.ui.settings
 
 import android.content.Context
+import android.content.Intent
+import android.content.IntentSender
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -15,21 +17,25 @@ import com.index.app.data.preferences.SettingsRepository
 import com.index.app.data.preferences.UserSettings
 import com.index.app.data.radar.RadarSyncScheduler
 import com.index.app.data.repository.IndexRepository
+import com.index.app.data.sync.CloudConnectResult
+import com.index.app.data.sync.CloudSyncManager
+import com.index.app.data.sync.SyncOutcome
+import com.index.app.data.sync.SyncReason
 import com.index.app.domain.model.ConfiguredLibbyLibrary
 import com.index.app.domain.model.RadarFrequency
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 data class SettingsUiState(
     val settings: UserSettings = UserSettings(),
     val isBusy: Boolean = false,
     val busyLabel: String? = null,
+    val isCloudSyncing: Boolean = false,
     val dialogTitle: String? = null,
     val dialogMessage: String? = null,
     val pendingDedupeMessage: String? = null,
@@ -42,6 +48,7 @@ class SettingsViewModel(
     private val safBackupManager: SafBackupManager,
     private val dailyAutoBackupScheduler: DailyAutoBackupScheduler,
     private val radarSyncScheduler: RadarSyncScheduler,
+    private val cloudSyncManager: CloudSyncManager,
 ) : ViewModel() {
 
     private val isBusy = MutableStateFlow(false)
@@ -50,17 +57,20 @@ class SettingsViewModel(
     private val dialogMessage = MutableStateFlow<String?>(null)
     private val pendingDedupeMessage = MutableStateFlow<String?>(null)
     private val pendingWatchDedupeMessage = MutableStateFlow<String?>(null)
+    private val _pendingAuthConsentIntent = MutableStateFlow<IntentSender?>(null)
+    val pendingAuthConsentIntent: StateFlow<IntentSender?> = _pendingAuthConsentIntent.asStateFlow()
 
     val uiState: StateFlow<SettingsUiState> = combine(
         settingsRepository.settingsFlow,
-        isBusy,
+        combine(isBusy, cloudSyncManager.isSyncing) { b, c -> b to c },
         busyLabel,
         combine(dialogTitle, dialogMessage) { t, m -> t to m },
         combine(pendingDedupeMessage, pendingWatchDedupeMessage) { b, w -> b to w },
-    ) { settings, busy, label, dialog, dedupePair ->
+    ) { settings, busyPair, label, dialog, dedupePair ->
         SettingsUiState(
             settings = settings,
-            isBusy = busy,
+            isBusy = busyPair.first,
+            isCloudSyncing = busyPair.second,
             busyLabel = label,
             dialogTitle = dialog.first,
             dialogMessage = dialog.second,
@@ -72,6 +82,100 @@ class SettingsViewModel(
     fun dismissDialog() {
         dialogTitle.value = null
         dialogMessage.value = null
+    }
+
+    // --- Cloud Sync (Google Drive appDataFolder) ---
+
+    fun connectCloudSync() {
+        viewModelScope.launch {
+            setBusy(true, "Connecting Google Drive…")
+            when (val result = cloudSyncManager.connectInteractive()) {
+                is CloudConnectResult.NeedsConsent -> {
+                    _pendingAuthConsentIntent.value = result.pendingIntent.intentSender
+                }
+                is CloudConnectResult.Connected -> {
+                    showConnectOutcome(result.accountEmail, result.syncOutcome)
+                }
+                is CloudConnectResult.Error -> {
+                    showDialog("Google Drive Connection Failed", result.message)
+                }
+            }
+            setBusy(false, null)
+        }
+    }
+
+    fun consumePendingAuthConsentIntent() {
+        _pendingAuthConsentIntent.value = null
+    }
+
+    fun onCloudSyncConsentResult(data: Intent?) {
+        viewModelScope.launch {
+            setBusy(true, "Completing Google Drive sync…")
+            when (val result = cloudSyncManager.completeInteractiveConnect(data)) {
+                is CloudConnectResult.NeedsConsent -> {
+                    _pendingAuthConsentIntent.value = result.pendingIntent.intentSender
+                }
+                is CloudConnectResult.Connected -> {
+                    showConnectOutcome(result.accountEmail, result.syncOutcome)
+                }
+                is CloudConnectResult.Error -> {
+                    showDialog("Google Drive Authorization Failed", result.message)
+                }
+            }
+            setBusy(false, null)
+        }
+    }
+
+    fun onCloudSyncConsentCancelled() {
+        showDialog("Cancelled", "Google Drive connection was cancelled.")
+    }
+
+    fun setCloudSyncEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            cloudSyncManager.setSyncEnabled(enabled)
+        }
+    }
+
+    fun setCloudSyncApiKeysEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            cloudSyncManager.setSyncApiKeysEnabled(enabled)
+        }
+    }
+
+    fun syncCloudNow() {
+        viewModelScope.launch {
+            setBusy(true, "Syncing with Google Drive…")
+            when (val outcome = cloudSyncManager.syncNow(SyncReason.MANUAL)) {
+                is SyncOutcome.Success -> showDialog("Cloud Sync Complete", outcome.message)
+                is SyncOutcome.Skipped -> showDialog("Cloud Sync", outcome.reason)
+                is SyncOutcome.NeedsReauth -> {
+                    showDialog("Reconnect Required", outcome.message)
+                }
+                is SyncOutcome.RetryableError -> {
+                    showDialog("Cloud Sync Failed", outcome.message)
+                }
+            }
+            setBusy(false, null)
+        }
+    }
+
+    fun disconnectCloudSync() {
+        viewModelScope.launch {
+            setBusy(true, "Disconnecting Google Drive…")
+            cloudSyncManager.disconnect()
+            setBusy(false, null)
+            showDialog("Disconnected", "Google Drive sync disabled. Local data remains on this device.")
+        }
+    }
+
+    private fun showConnectOutcome(email: String, outcome: SyncOutcome) {
+        val detail = when (outcome) {
+            is SyncOutcome.Success -> outcome.message
+            is SyncOutcome.NeedsReauth -> outcome.message
+            is SyncOutcome.RetryableError -> "Connected, but initial sync will retry: ${outcome.message}"
+            is SyncOutcome.Skipped -> outcome.reason
+        }
+        showDialog("Google Drive Connected", "Account: $email\n$detail")
     }
 
     fun checkDuplicateBooks() {
@@ -538,6 +642,7 @@ class SettingsViewModel(
                     safBackupManager = container.safBackupManager,
                     dailyAutoBackupScheduler = container.dailyAutoBackupScheduler,
                     radarSyncScheduler = container.radarSyncScheduler,
+                    cloudSyncManager = container.cloudSyncManager,
                 ) as T
             }
     }

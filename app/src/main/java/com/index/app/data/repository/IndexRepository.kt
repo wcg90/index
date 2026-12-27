@@ -47,6 +47,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.UUID
 
 data class LetterboxdRssSyncSummary(
     val entriesParsed: Int,
@@ -76,19 +77,82 @@ class IndexRepository(
     private val followedAuthorDao = database.followedAuthorDao()
     private val radarAlertDao = database.radarAlertDao()
 
+    var onLocalDataChanged: (() -> Unit)? = null
+
+    private fun notifyLocalDataChanged() {
+        onLocalDataChanged?.invoke()
+    }
+
     // --- Books ---
 
     fun observeBooks(): Flow<List<BookEntity>> = bookDao.observeAll()
 
     suspend fun getAllBooksSnapshot(): List<BookEntity> = bookDao.getAllSnapshot()
 
-    suspend fun saveBook(book: BookEntity): Long =
-        if (book.id == 0L) bookDao.insert(book) else {
-            bookDao.update(book)
+    suspend fun getSyncBooksIncludingDeleted(): List<BookEntity> = bookDao.getAllIncludingDeleted()
+
+    suspend fun saveBook(book: BookEntity): Long {
+        val now = System.currentTimeMillis()
+        val id = if (book.id == 0L) {
+            val candidateSyncId = book.syncId.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+            val bySyncId = bookDao.findBySyncId(candidateSyncId)
+            if (bySyncId != null) {
+                val updated = book.copy(
+                    id = bySyncId.id,
+                    syncId = bySyncId.syncId,
+                    updatedAtEpochMs = now,
+                    deletedAtEpochMs = null,
+                )
+                bookDao.update(updated)
+                bySyncId.id
+            } else {
+                val tombstone = findMatchingBookTombstone(book)
+                if (tombstone != null) {
+                    val resurrected = book.copy(
+                        id = tombstone.id,
+                        syncId = tombstone.syncId,
+                        updatedAtEpochMs = now,
+                        deletedAtEpochMs = null,
+                    )
+                    bookDao.update(resurrected)
+                    tombstone.id
+                } else {
+                    bookDao.insert(
+                        book.copy(
+                            syncId = candidateSyncId,
+                            updatedAtEpochMs = now,
+                            deletedAtEpochMs = null,
+                        ),
+                    )
+                }
+            }
+        } else {
+            val existing = bookDao.getById(book.id) ?: bookDao.findBySyncId(book.syncId)
+            val resolvedSyncId = book.syncId.takeIf { it.isNotBlank() }
+                ?: existing?.syncId?.takeIf { it.isNotBlank() }
+                ?: UUID.randomUUID().toString()
+            bookDao.update(
+                book.copy(
+                    syncId = resolvedSyncId,
+                    updatedAtEpochMs = now,
+                    deletedAtEpochMs = null,
+                ),
+            )
             book.id
         }
+        notifyLocalDataChanged()
+        return id
+    }
 
-    suspend fun deleteBook(book: BookEntity) = bookDao.delete(book)
+    suspend fun deleteBook(book: BookEntity) {
+        val now = System.currentTimeMillis()
+        if (book.id > 0L) {
+            bookDao.softDeleteById(book.id, now, now)
+        } else if (book.syncId.isNotBlank()) {
+            bookDao.findBySyncId(book.syncId)?.let { bookDao.softDeleteById(it.id, now, now) }
+        }
+        notifyLocalDataChanged()
+    }
 
     suspend fun searchBooks(query: String, hardcoverToken: String = ""): Result<List<BookSearchResult>> {
         val cleanToken = HardcoverClient.normalizeToken(hardcoverToken)
@@ -111,6 +175,9 @@ class IndexRepository(
         var updatedLocal = 0
         var pushed = 0
 
+        val now = System.currentTimeMillis()
+        var changed = false
+
         for (remote in remoteBooks) {
             val hcId = remote.bookId.toString()
             val match = localBooks.firstOrNull { it.hardcoverId == hcId }
@@ -123,7 +190,7 @@ class IndexRepository(
                 }
 
             if (match == null) {
-                val inserted = BookEntity(
+                val candidate = BookEntity(
                     title = remote.title,
                     author = remote.author,
                     coverUrl = remote.coverUrl,
@@ -135,10 +202,20 @@ class IndexRepository(
                     hardcoverSlug = remote.slug,
                     hardcoverUserBookId = remote.userBookId,
                     finishedAtEpochMs = null,
+                    addedAtEpochMs = now,
+                    updatedAtEpochMs = now,
                 )
-                val id = bookDao.insert(inserted)
-                localBooks.add(inserted.copy(id = id))
+                val tombstone = findMatchingBookTombstone(candidate)
+                if (tombstone != null) {
+                    val resurrected = candidate.copy(id = tombstone.id, syncId = tombstone.syncId)
+                    bookDao.update(resurrected)
+                    localBooks.add(resurrected)
+                } else {
+                    val id = bookDao.insert(candidate)
+                    localBooks.add(candidate.copy(id = id))
+                }
                 pulled++
+                changed = true
             } else {
                 val updated = match.copy(
                     hardcoverId = hcId,
@@ -148,8 +225,12 @@ class IndexRepository(
                     coverUrl = match.coverUrl ?: remote.coverUrl,
                 )
                 if (updated != match) {
-                    bookDao.update(updated)
+                    val userFieldChanged = updated.personalRating != match.personalRating ||
+                        updated.hardcoverId != match.hardcoverId
+                    val toWrite = if (userFieldChanged) updated.copy(updatedAtEpochMs = now) else updated
+                    bookDao.update(toWrite)
                     updatedLocal++
+                    if (userFieldChanged) changed = true
                 }
             }
         }
@@ -173,6 +254,7 @@ class IndexRepository(
             }
         }
 
+        if (changed) notifyLocalDataChanged()
         "Hardcover synced: $pulled imported, $updatedLocal linked, $pushed pushed."
     }
 
@@ -405,46 +487,57 @@ class IndexRepository(
         return DuplicateBooksPreview(groupCount = groups.size, duplicateRowCount = extraRows)
     }
 
-    suspend fun mergeDuplicateBooks(): DuplicateMergeSummary = database.withTransaction {
-        val books = bookDao.getAllSnapshot()
-        val groups = BookDeduplicator.findDuplicateGroups(books)
-        val groupedIds = mutableSetOf<Long>()
-        var rowsRemoved = 0
+    suspend fun mergeDuplicateBooks(): DuplicateMergeSummary {
+        val summary = database.withTransaction {
+            val now = System.currentTimeMillis()
+            val books = bookDao.getAllSnapshot()
+            val groups = BookDeduplicator.findDuplicateGroups(books)
+            val groupedIds = mutableSetOf<Long>()
+            var rowsRemoved = 0
 
-        for (group in groups) {
-            val plan = BookDeduplicator.mergeGroup(group)
-            bookDao.update(plan.merged)
-            plan.idsToDelete.forEach { id ->
-                bookDao.deleteById(id)
-                rowsRemoved++
+            for (group in groups) {
+                val plan = BookDeduplicator.mergeGroup(group)
+                bookDao.update(plan.merged.copy(updatedAtEpochMs = now, deletedAtEpochMs = null))
+                plan.idsToDelete.forEach { id ->
+                    bookDao.softDeleteById(id, now, now)
+                    rowsRemoved++
+                }
+                group.forEach { groupedIds.add(it.id) }
             }
-            group.forEach { groupedIds.add(it.id) }
-        }
 
-        var authorsNormalized = 0
-        for (book in books) {
-            if (book.id in groupedIds) continue
-            val cleanAuthor = BookDeduplicator.normalizeAuthor(book.author)
-            if (cleanAuthor != book.author) {
-                bookDao.update(book.copy(author = cleanAuthor))
-                authorsNormalized++
+            var authorsNormalized = 0
+            for (book in books) {
+                if (book.id in groupedIds) continue
+                val cleanAuthor = BookDeduplicator.normalizeAuthor(book.author)
+                if (cleanAuthor != book.author) {
+                    bookDao.update(book.copy(author = cleanAuthor, updatedAtEpochMs = now))
+                    authorsNormalized++
+                }
             }
-        }
 
-        DuplicateMergeSummary(
-            groupsMerged = groups.size,
-            rowsRemoved = rowsRemoved,
-            authorsNormalized = authorsNormalized,
-        )
+            DuplicateMergeSummary(
+                groupsMerged = groups.size,
+                rowsRemoved = rowsRemoved,
+                authorsNormalized = authorsNormalized,
+            )
+        }
+        if (summary.groupsMerged > 0 || summary.rowsRemoved > 0 || summary.authorsNormalized > 0) {
+            notifyLocalDataChanged()
+        }
+        return summary
     }
 
     suspend fun importBooks(parsedBooks: List<BookEntity>, sourceName: String): ImportSummary {
-        val existing = bookDao.getAllSnapshot()
-        val existingIsbns = existing.mapNotNull { it.isbn13?.takeIf { s -> s.isNotBlank() } }.toMutableSet()
-        val existingHardcoverIds = existing.mapNotNull { it.hardcoverId?.takeIf { s -> s.isNotBlank() } }.toMutableSet()
-        val existingBaseTitles = existing.mapNotNull { BookDeduplicator.normalizeBaseTitle(it.title).takeIf { s -> s.isNotEmpty() } }.toMutableSet()
+        val now = System.currentTimeMillis()
+        val allIncludingDeleted = bookDao.getAllIncludingDeleted()
+        val existingActive = allIncludingDeleted.filter { it.deletedAtEpochMs == null }
+        val existingTombstones = allIncludingDeleted.filter { it.deletedAtEpochMs != null }.toMutableList()
+        val existingIsbns = existingActive.mapNotNull { it.isbn13?.takeIf { s -> s.isNotBlank() } }.toMutableSet()
+        val existingHardcoverIds = existingActive.mapNotNull { it.hardcoverId?.takeIf { s -> s.isNotBlank() } }.toMutableSet()
+        val existingBaseTitles = existingActive.mapNotNull { BookDeduplicator.normalizeBaseTitle(it.title).takeIf { s -> s.isNotEmpty() } }.toMutableSet()
 
         val toInsert = mutableListOf<BookEntity>()
+        var resurrectedCount = 0
         var duplicates = 0
 
         for (book in parsedBooks) {
@@ -462,17 +555,42 @@ class IndexRepository(
             if (isbn != null) existingIsbns.add(isbn)
             if (hcId != null) existingHardcoverIds.add(hcId)
             if (baseTitle.isNotEmpty()) existingBaseTitles.add(baseTitle)
-            toInsert.add(normalizedBook)
+
+            val tombstone = existingTombstones.firstOrNull { matchesBookCanonical(it, normalizedBook) }
+            if (tombstone != null) {
+                existingTombstones.remove(tombstone)
+                bookDao.update(
+                    normalizedBook.copy(
+                        id = tombstone.id,
+                        syncId = tombstone.syncId,
+                        updatedAtEpochMs = now,
+                        deletedAtEpochMs = null,
+                    ),
+                )
+                resurrectedCount++
+            } else {
+                toInsert.add(
+                    normalizedBook.copy(
+                        syncId = normalizedBook.syncId.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
+                        updatedAtEpochMs = now,
+                        deletedAtEpochMs = null,
+                    ),
+                )
+            }
         }
 
         if (toInsert.isNotEmpty()) {
             bookDao.insertAll(toInsert)
         }
+        val importedCount = toInsert.size + resurrectedCount
+        if (importedCount > 0) {
+            notifyLocalDataChanged()
+        }
 
         return ImportSummary(
             sourceName = sourceName,
             totalParsed = parsedBooks.size,
-            importedCount = toInsert.size,
+            importedCount = importedCount,
             duplicateCount = duplicates,
         )
     }
@@ -486,15 +604,74 @@ class IndexRepository(
 
     suspend fun getAllWatchItemsSnapshot(): List<WatchItemEntity> = watchItemDao.getAllSnapshot()
 
+    suspend fun getSyncWatchItemsIncludingDeleted(): List<WatchItemEntity> = watchItemDao.getAllIncludingDeleted()
+
     suspend fun getMoviesSnapshot(): List<WatchItemEntity> = watchItemDao.getSnapshotByType(MediaType.MOVIE)
 
-    suspend fun saveWatchItem(item: WatchItemEntity): Long =
-        if (item.id == 0L) watchItemDao.insert(item) else {
-            watchItemDao.update(item)
+    suspend fun saveWatchItem(item: WatchItemEntity): Long {
+        val now = System.currentTimeMillis()
+        val id = if (item.id == 0L) {
+            val candidateSyncId = item.syncId.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+            val bySyncId = watchItemDao.findBySyncId(candidateSyncId)
+            if (bySyncId != null) {
+                watchItemDao.update(
+                    item.copy(
+                        id = bySyncId.id,
+                        syncId = bySyncId.syncId,
+                        updatedAtEpochMs = now,
+                        deletedAtEpochMs = null,
+                    ),
+                )
+                bySyncId.id
+            } else {
+                val tombstone = findMatchingWatchTombstone(item)
+                if (tombstone != null) {
+                    watchItemDao.update(
+                        item.copy(
+                            id = tombstone.id,
+                            syncId = tombstone.syncId,
+                            updatedAtEpochMs = now,
+                            deletedAtEpochMs = null,
+                        ),
+                    )
+                    tombstone.id
+                } else {
+                    watchItemDao.insert(
+                        item.copy(
+                            syncId = candidateSyncId,
+                            updatedAtEpochMs = now,
+                            deletedAtEpochMs = null,
+                        ),
+                    )
+                }
+            }
+        } else {
+            val existing = watchItemDao.getById(item.id) ?: watchItemDao.findBySyncId(item.syncId)
+            val resolvedSyncId = item.syncId.takeIf { it.isNotBlank() }
+                ?: existing?.syncId?.takeIf { it.isNotBlank() }
+                ?: UUID.randomUUID().toString()
+            watchItemDao.update(
+                item.copy(
+                    syncId = resolvedSyncId,
+                    updatedAtEpochMs = now,
+                    deletedAtEpochMs = null,
+                ),
+            )
             item.id
         }
+        notifyLocalDataChanged()
+        return id
+    }
 
-    suspend fun deleteWatchItem(item: WatchItemEntity) = watchItemDao.delete(item)
+    suspend fun deleteWatchItem(item: WatchItemEntity) {
+        val now = System.currentTimeMillis()
+        if (item.id > 0L) {
+            watchItemDao.softDeleteById(item.id, now, now)
+        } else if (item.syncId.isNotBlank()) {
+            watchItemDao.findBySyncId(item.syncId)?.let { watchItemDao.softDeleteById(it.id, now, now) }
+        }
+        notifyLocalDataChanged()
+    }
 
     suspend fun previewDuplicateWatchItems(): DuplicateWatchPreview {
         val items = watchItemDao.getAllSnapshot()
@@ -503,22 +680,29 @@ class IndexRepository(
         return DuplicateWatchPreview(groupCount = groups.size, duplicateRowCount = extraRows)
     }
 
-    suspend fun mergeDuplicateWatchItems(): DuplicateWatchMergeSummary = database.withTransaction {
-        val items = watchItemDao.getAllSnapshot()
-        val groups = WatchDeduplicator.findDuplicateGroups(items)
-        var rowsRemoved = 0
-        for (group in groups) {
-            val plan = WatchDeduplicator.mergeGroup(group)
-            watchItemDao.update(plan.merged)
-            plan.idsToDelete.forEach { id ->
-                watchItemDao.deleteById(id)
-                rowsRemoved++
+    suspend fun mergeDuplicateWatchItems(): DuplicateWatchMergeSummary {
+        val summary = database.withTransaction {
+            val now = System.currentTimeMillis()
+            val items = watchItemDao.getAllSnapshot()
+            val groups = WatchDeduplicator.findDuplicateGroups(items)
+            var rowsRemoved = 0
+            for (group in groups) {
+                val plan = WatchDeduplicator.mergeGroup(group)
+                watchItemDao.update(plan.merged.copy(updatedAtEpochMs = now, deletedAtEpochMs = null))
+                plan.idsToDelete.forEach { id ->
+                    watchItemDao.softDeleteById(id, now, now)
+                    rowsRemoved++
+                }
             }
+            DuplicateWatchMergeSummary(
+                groupsMerged = groups.size,
+                rowsRemoved = rowsRemoved,
+            )
         }
-        DuplicateWatchMergeSummary(
-            groupsMerged = groups.size,
-            rowsRemoved = rowsRemoved,
-        )
+        if (summary.groupsMerged > 0 || summary.rowsRemoved > 0) {
+            notifyLocalDataChanged()
+        }
+        return summary
     }
 
     suspend fun searchWatchMedia(
@@ -550,6 +734,7 @@ class IndexRepository(
         var updated = 0
         var unchanged = 0
 
+        val now = System.currentTimeMillis()
         for (entry in entries) {
             val existing = existingMovies.firstOrNull { !it.letterboxdGuid.isNullOrBlank() && it.letterboxdGuid == entry.guid }
                 ?: entry.tmdbMovieId?.let { tid -> existingMovies.firstOrNull { it.tmdbId == tid } }
@@ -570,9 +755,10 @@ class IndexRepository(
                     notes = mergedNotes,
                 )
                 if (merged != existing) {
-                    watchItemDao.update(merged)
+                    val toWrite = merged.copy(updatedAtEpochMs = now)
+                    watchItemDao.update(toWrite)
                     val idx = existingMovies.indexOfFirst { it.id == existing.id }
-                    if (idx >= 0) existingMovies[idx] = merged
+                    if (idx >= 0) existingMovies[idx] = toWrite
                     updated++
                 } else {
                     unchanged++
@@ -592,7 +778,7 @@ class IndexRepository(
                         personalRating = entry.rating,
                         notes = entry.review,
                         watchedAtEpochMs = entry.watchedDateEpochMs,
-                    ).copy(letterboxdGuid = entry.guid)
+                    ).copy(letterboxdGuid = entry.guid, updatedAtEpochMs = now)
                 } else {
                     WatchItemEntity(
                         mediaType = MediaType.MOVIE,
@@ -603,15 +789,25 @@ class IndexRepository(
                         personalRating = entry.rating,
                         letterboxdGuid = entry.guid,
                         notes = entry.review,
-                        watchedAtEpochMs = entry.watchedDateEpochMs ?: System.currentTimeMillis(),
+                        addedAtEpochMs = now,
+                        watchedAtEpochMs = entry.watchedDateEpochMs ?: now,
+                        updatedAtEpochMs = now,
                     )
                 }
-                val newId = watchItemDao.insert(entity)
-                existingMovies.add(entity.copy(id = newId))
+                val tombstone = findMatchingWatchTombstone(entity)
+                if (tombstone != null) {
+                    val resurrected = entity.copy(id = tombstone.id, syncId = tombstone.syncId, deletedAtEpochMs = null)
+                    watchItemDao.update(resurrected)
+                    existingMovies.add(resurrected)
+                } else {
+                    val newId = watchItemDao.insert(entity)
+                    existingMovies.add(entity.copy(id = newId))
+                }
                 imported++
             }
         }
 
+        if (imported > 0 || updated > 0) notifyLocalDataChanged()
         LetterboxdRssSyncSummary(
             entriesParsed = entries.size,
             importedCount = imported,
@@ -677,8 +873,26 @@ class IndexRepository(
             notes = notes,
             watchedAtEpochMs = watchedAtEpochMs,
         )
-        val id = watchItemDao.insert(enriched)
-        enriched.copy(id = id) to true
+        val now = System.currentTimeMillis()
+        val tombstone = watchItemDao.findByTmdbIdIncludingDeleted(result.tmdbId, result.mediaType)
+            ?.takeIf { it.deletedAtEpochMs != null }
+            ?: findMatchingWatchTombstone(enriched)
+        val saved = if (tombstone != null) {
+            val resurrected = enriched.copy(
+                id = tombstone.id,
+                syncId = tombstone.syncId,
+                updatedAtEpochMs = now,
+                deletedAtEpochMs = null,
+            )
+            watchItemDao.update(resurrected)
+            resurrected
+        } else {
+            val toInsert = enriched.copy(updatedAtEpochMs = now, deletedAtEpochMs = null)
+            val id = watchItemDao.insert(toInsert)
+            toInsert.copy(id = id)
+        }
+        notifyLocalDataChanged()
+        saved to true
     }
 
     suspend fun refreshMissingWatchMetadata(
@@ -802,11 +1016,15 @@ class IndexRepository(
     }
 
     suspend fun importWatchItems(items: List<WatchItemEntity>, sourceName: String): ImportSummary {
-        val existing = watchItemDao.getAllSnapshot()
-        val existingTmdbKeys = existing.mapNotNull { it.tmdbId?.let { id -> "${it.mediaType.name}:$id" } }.toMutableSet()
-        val existingTitleKeys = existing.map { watchKey(it.mediaType, it.title, it.releaseYear) }.toMutableSet()
+        val now = System.currentTimeMillis()
+        val allIncludingDeleted = watchItemDao.getAllIncludingDeleted()
+        val existingActive = allIncludingDeleted.filter { it.deletedAtEpochMs == null }
+        val existingTombstones = allIncludingDeleted.filter { it.deletedAtEpochMs != null }.toMutableList()
+        val existingTmdbKeys = existingActive.mapNotNull { it.tmdbId?.let { id -> "${it.mediaType.name}:$id" } }.toMutableSet()
+        val existingTitleKeys = existingActive.map { watchKey(it.mediaType, it.title, it.releaseYear) }.toMutableSet()
 
         val toInsert = mutableListOf<WatchItemEntity>()
+        var resurrectedCount = 0
         var duplicates = 0
 
         for (item in items) {
@@ -818,17 +1036,42 @@ class IndexRepository(
             }
             if (tmdbKey != null) existingTmdbKeys.add(tmdbKey)
             existingTitleKeys.add(titleKey)
-            toInsert.add(item)
+
+            val tombstone = existingTombstones.firstOrNull { matchesWatchCanonical(it, item) }
+            if (tombstone != null) {
+                existingTombstones.remove(tombstone)
+                watchItemDao.update(
+                    item.copy(
+                        id = tombstone.id,
+                        syncId = tombstone.syncId,
+                        updatedAtEpochMs = now,
+                        deletedAtEpochMs = null,
+                    ),
+                )
+                resurrectedCount++
+            } else {
+                toInsert.add(
+                    item.copy(
+                        syncId = item.syncId.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
+                        updatedAtEpochMs = now,
+                        deletedAtEpochMs = null,
+                    ),
+                )
+            }
         }
 
         if (toInsert.isNotEmpty()) {
             watchItemDao.insertAll(toInsert)
         }
+        val importedCount = toInsert.size + resurrectedCount
+        if (importedCount > 0) {
+            notifyLocalDataChanged()
+        }
 
         return ImportSummary(
             sourceName = sourceName,
             totalParsed = items.size,
-            importedCount = toInsert.size,
+            importedCount = importedCount,
             duplicateCount = duplicates,
         )
     }
@@ -907,7 +1150,20 @@ class IndexRepository(
                     )
                 }
 
-                watchItemDao.insert(entity)
+                val now = System.currentTimeMillis()
+                val tombstone = findMatchingWatchTombstone(entity)
+                if (tombstone != null) {
+                    watchItemDao.update(
+                        entity.copy(
+                            id = tombstone.id,
+                            syncId = tombstone.syncId,
+                            updatedAtEpochMs = now,
+                            deletedAtEpochMs = null,
+                        ),
+                    )
+                } else {
+                    watchItemDao.insert(entity.copy(updatedAtEpochMs = now, deletedAtEpochMs = null))
+                }
                 entity.tmdbId?.let { existingTmdbIds.add(it) }
                 existingTitleKeys.add(watchKey(MediaType.MOVIE, entity.title, entity.releaseYear))
                 existingTitleKeys.add(preKey)
@@ -917,6 +1173,7 @@ class IndexRepository(
             }
         }
 
+        if (imported > 0) notifyLocalDataChanged()
         return ImportSummary(
             sourceName = "Letterboxd",
             totalParsed = films.size,
@@ -1013,13 +1270,48 @@ class IndexRepository(
 
     suspend fun getFollowedAuthorsSnapshot(): List<FollowedAuthorEntity> = followedAuthorDao.getAllSnapshot()
 
+    suspend fun getSyncAuthorsIncludingDeleted(): List<FollowedAuthorEntity> = followedAuthorDao.getAllIncludingDeleted()
+
     suspend fun addFollowedAuthor(name: String): Long {
         val clean = name.trim()
         if (clean.isEmpty()) return -1L
-        return followedAuthorDao.insert(FollowedAuthorEntity(name = clean))
+        val now = System.currentTimeMillis()
+        val existing = followedAuthorDao.findByNameIncludingDeleted(clean)
+        if (existing != null) {
+            if (existing.deletedAtEpochMs != null) {
+                followedAuthorDao.update(
+                    existing.copy(
+                        name = clean,
+                        updatedAtEpochMs = now,
+                        deletedAtEpochMs = null,
+                    ),
+                )
+                notifyLocalDataChanged()
+            }
+            return existing.id
+        }
+        val id = followedAuthorDao.insert(
+            FollowedAuthorEntity(
+                name = clean,
+                updatedAtEpochMs = now,
+                deletedAtEpochMs = null,
+            ),
+        )
+        if (id > 0L) notifyLocalDataChanged()
+        return id
     }
 
-    suspend fun deleteFollowedAuthor(author: FollowedAuthorEntity) = followedAuthorDao.delete(author)
+    suspend fun deleteFollowedAuthor(author: FollowedAuthorEntity) {
+        val now = System.currentTimeMillis()
+        if (author.id > 0L) {
+            followedAuthorDao.softDeleteById(author.id, now, now)
+        } else if (author.syncId.isNotBlank()) {
+            followedAuthorDao.findBySyncId(author.syncId)?.let {
+                followedAuthorDao.softDeleteById(it.id, now, now)
+            }
+        }
+        notifyLocalDataChanged()
+    }
 
     suspend fun checkFollowedAuthorRelease(
         author: FollowedAuthorEntity,
@@ -1027,7 +1319,7 @@ class IndexRepository(
     ): Result<HardcoverReleaseInfo?> = runCatching {
         val latest = hardcoverClient.fetchAuthorLatestRelease(hardcoverToken, author.name).getOrThrow()
         if (latest != null) {
-            followedAuthorDao.insert(
+            followedAuthorDao.update(
                 author.copy(
                     latestKnownBookTitle = latest.title,
                     latestKnownReleaseDate = latest.releaseDate,
@@ -1092,7 +1384,15 @@ class IndexRepository(
         }
         val watchSummary = importWatchItems(parsedWatch, "Backup Watch")
 
-        val existingAuthors = followedAuthorDao.getAllSnapshot().map { it.name.lowercase().trim() }.toMutableSet()
+        val allAuthorsIncludingDeleted = followedAuthorDao.getAllIncludingDeleted()
+        val existingAuthors = allAuthorsIncludingDeleted
+            .filter { it.deletedAtEpochMs == null }
+            .map { it.name.lowercase(Locale.ROOT).trim() }
+            .toMutableSet()
+        val tombstonedAuthors = allAuthorsIncludingDeleted
+            .filter { it.deletedAtEpochMs != null }
+            .associateBy { it.name.lowercase(Locale.ROOT).trim() }
+        val now = System.currentTimeMillis()
         var restoredAuthors = 0
         val authorsToInsert = mutableListOf<FollowedAuthorEntity>()
         for (backupAuthor in payload.followedAuthors) {
@@ -1101,18 +1401,31 @@ class IndexRepository(
                 skipped++
                 continue
             }
-            val key = entity.name.lowercase().trim()
+            val key = entity.name.lowercase(Locale.ROOT).trim()
             if (key in existingAuthors) {
                 skipped++
                 continue
             }
             existingAuthors.add(key)
-            authorsToInsert.add(entity)
+            val tombstone = tombstonedAuthors[key]
+            if (tombstone != null) {
+                followedAuthorDao.update(
+                    entity.copy(
+                        id = tombstone.id,
+                        syncId = tombstone.syncId,
+                        updatedAtEpochMs = now,
+                        deletedAtEpochMs = null,
+                    ),
+                )
+            } else {
+                authorsToInsert.add(entity.copy(updatedAtEpochMs = now, deletedAtEpochMs = null))
+            }
             restoredAuthors++
         }
         if (authorsToInsert.isNotEmpty()) {
             followedAuthorDao.insertAll(authorsToInsert)
         }
+        if (restoredAuthors > 0) notifyLocalDataChanged()
 
         return RestoreSummary(
             restoredBooks = bookSummary.importedCount,
@@ -1120,6 +1433,183 @@ class IndexRepository(
             restoredAuthors = restoredAuthors,
             skippedCount = skipped + bookSummary.duplicateCount + watchSummary.duplicateCount,
         )
+    }
+
+    // --- Cloud Sync Apply Helpers (do NOT trigger onLocalDataChanged) ---
+
+    suspend fun applyMergedSyncState(
+        books: List<BookEntity>,
+        watchItems: List<WatchItemEntity>,
+        authors: List<FollowedAuthorEntity>,
+        replacedBookSyncIds: Map<String, String> = emptyMap(),
+        replacedWatchSyncIds: Map<String, String> = emptyMap(),
+        replacedAuthorSyncIds: Map<String, String> = emptyMap(),
+        tombstoneCutoffEpochMs: Long,
+    ) {
+        database.withTransaction {
+            applyMergedBooks(books, replacedBookSyncIds, tombstoneCutoffEpochMs)
+            applyMergedWatchItems(watchItems, replacedWatchSyncIds, tombstoneCutoffEpochMs)
+            applyMergedAuthors(authors, replacedAuthorSyncIds, tombstoneCutoffEpochMs)
+        }
+    }
+
+    private suspend fun applyMergedBooks(
+        merged: List<BookEntity>,
+        replacedSyncIds: Map<String, String>,
+        tombstoneCutoffEpochMs: Long,
+    ) {
+        val existing = bookDao.getAllIncludingDeleted()
+        val existingBySyncId = existing.associateBy { it.syncId }
+        val mergedSyncIds = merged.map { it.syncId }.toSet()
+
+        val preservedIdBySyncId = mutableMapOf<String, Long>()
+        for (row in existing) {
+            if (row.syncId in mergedSyncIds) {
+                preservedIdBySyncId[row.syncId] = row.id
+            }
+        }
+        for ((oldSyncId, newSyncId) in replacedSyncIds) {
+            if (newSyncId in mergedSyncIds && newSyncId !in preservedIdBySyncId) {
+                existingBySyncId[oldSyncId]?.let { preservedIdBySyncId[newSyncId] = it.id }
+            }
+        }
+
+        val keptIds = preservedIdBySyncId.values.toSet()
+        for (row in existing) {
+            if (row.id !in keptIds) {
+                bookDao.deleteById(row.id)
+            }
+        }
+        for (item in merged) {
+            val targetId = preservedIdBySyncId[item.syncId]
+            if (targetId != null) {
+                bookDao.update(item.copy(id = targetId))
+            } else {
+                bookDao.insert(item.copy(id = 0L))
+            }
+        }
+        bookDao.purgeExpiredTombstones(tombstoneCutoffEpochMs)
+    }
+
+    private suspend fun applyMergedWatchItems(
+        merged: List<WatchItemEntity>,
+        replacedSyncIds: Map<String, String>,
+        tombstoneCutoffEpochMs: Long,
+    ) {
+        val existing = watchItemDao.getAllIncludingDeleted()
+        val existingBySyncId = existing.associateBy { it.syncId }
+        val mergedSyncIds = merged.map { it.syncId }.toSet()
+
+        val preservedIdBySyncId = mutableMapOf<String, Long>()
+        for (row in existing) {
+            if (row.syncId in mergedSyncIds) {
+                preservedIdBySyncId[row.syncId] = row.id
+            }
+        }
+        for ((oldSyncId, newSyncId) in replacedSyncIds) {
+            if (newSyncId in mergedSyncIds && newSyncId !in preservedIdBySyncId) {
+                existingBySyncId[oldSyncId]?.let { preservedIdBySyncId[newSyncId] = it.id }
+            }
+        }
+
+        val keptIds = preservedIdBySyncId.values.toSet()
+        for (row in existing) {
+            if (row.id !in keptIds) {
+                watchItemDao.deleteById(row.id)
+            }
+        }
+        for (item in merged) {
+            val targetId = preservedIdBySyncId[item.syncId]
+            if (targetId != null) {
+                watchItemDao.update(item.copy(id = targetId))
+            } else {
+                watchItemDao.insert(item.copy(id = 0L))
+            }
+        }
+        watchItemDao.purgeExpiredTombstones(tombstoneCutoffEpochMs)
+    }
+
+    private suspend fun applyMergedAuthors(
+        merged: List<FollowedAuthorEntity>,
+        replacedSyncIds: Map<String, String>,
+        tombstoneCutoffEpochMs: Long,
+    ) {
+        val existing = followedAuthorDao.getAllIncludingDeleted()
+        val existingBySyncId = existing.associateBy { it.syncId }
+        val mergedSyncIds = merged.map { it.syncId }.toSet()
+
+        val preservedIdBySyncId = mutableMapOf<String, Long>()
+        for (row in existing) {
+            if (row.syncId in mergedSyncIds) {
+                preservedIdBySyncId[row.syncId] = row.id
+            }
+        }
+        for ((oldSyncId, newSyncId) in replacedSyncIds) {
+            if (newSyncId in mergedSyncIds && newSyncId !in preservedIdBySyncId) {
+                existingBySyncId[oldSyncId]?.let { preservedIdBySyncId[newSyncId] = it.id }
+            }
+        }
+
+        val keptIds = preservedIdBySyncId.values.toSet()
+        for (row in existing) {
+            if (row.id !in keptIds) {
+                followedAuthorDao.deleteById(row.id)
+            }
+        }
+        // Guard against any residual UNIQUE(name) collisions during renames/unifications.
+        val usedNames = mutableSetOf<String>()
+        for (item in merged) {
+            if (!usedNames.add(item.name)) continue
+            val targetId = preservedIdBySyncId[item.syncId]
+            if (targetId != null) {
+                followedAuthorDao.update(item.copy(id = targetId))
+            } else {
+                followedAuthorDao.insert(item.copy(id = 0L))
+            }
+        }
+        followedAuthorDao.purgeExpiredTombstones(tombstoneCutoffEpochMs)
+    }
+
+    private suspend fun findMatchingBookTombstone(candidate: BookEntity): BookEntity? =
+        bookDao.getAllIncludingDeleted()
+            .filter { it.deletedAtEpochMs != null }
+            .firstOrNull { matchesBookCanonical(it, candidate) }
+
+    private fun matchesBookCanonical(existing: BookEntity, candidate: BookEntity): Boolean {
+        val existingIsbn = existing.isbn13?.filter { it.isDigit() }?.takeIf { it.isNotEmpty() }
+        val candidateIsbn = candidate.isbn13?.filter { it.isDigit() }?.takeIf { it.isNotEmpty() }
+        if (existingIsbn != null && candidateIsbn != null && existingIsbn == candidateIsbn) return true
+
+        val existingHc = existing.hardcoverId?.trim()?.takeIf { it.isNotEmpty() }
+        val candidateHc = candidate.hardcoverId?.trim()?.takeIf { it.isNotEmpty() }
+        if (existingHc != null && candidateHc != null && existingHc == candidateHc) return true
+
+        val existingTitle = BookDeduplicator.normalizeBaseTitle(existing.title)
+        val candidateTitle = BookDeduplicator.normalizeBaseTitle(candidate.title)
+        if (existingTitle.isEmpty() || existingTitle != candidateTitle) return false
+
+        val existingAuthor = BookDeduplicator.normalizeAuthor(existing.author).lowercase(Locale.ROOT)
+        val candidateAuthor = BookDeduplicator.normalizeAuthor(candidate.author).lowercase(Locale.ROOT)
+        return existingAuthor == candidateAuthor || existingAuthor.isEmpty() || candidateAuthor.isEmpty()
+    }
+
+    private suspend fun findMatchingWatchTombstone(candidate: WatchItemEntity): WatchItemEntity? =
+        watchItemDao.getAllIncludingDeleted()
+            .filter { it.deletedAtEpochMs != null }
+            .firstOrNull { matchesWatchCanonical(it, candidate) }
+
+    private fun matchesWatchCanonical(existing: WatchItemEntity, candidate: WatchItemEntity): Boolean {
+        if (existing.mediaType != candidate.mediaType) return false
+        if (existing.tmdbId != null && candidate.tmdbId != null && existing.tmdbId == candidate.tmdbId) return true
+        val existingImdb = existing.imdbId?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+        val candidateImdb = candidate.imdbId?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+        if (existingImdb != null && candidateImdb != null && existingImdb == candidateImdb) return true
+
+        val existingTitle = WatchDeduplicator.normalizeTitle(existing.title)
+        val candidateTitle = WatchDeduplicator.normalizeTitle(candidate.title)
+        if (existingTitle.isEmpty() || existingTitle != candidateTitle) return false
+        return existing.releaseYear == candidate.releaseYear ||
+            existing.releaseYear == null || candidate.releaseYear == null
     }
 
     companion object {

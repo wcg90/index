@@ -1,10 +1,13 @@
 package com.index.app.ui.settings
 
 import android.Manifest
+import android.app.Activity
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextObfuscationMode
@@ -44,7 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,12 +77,12 @@ fun SettingsScreen(
     val tmdbState = rememberTextFieldState(settings.tmdbApiKey)
     val omdbState = rememberTextFieldState(settings.omdbApiKey)
     val hardcoverState = rememberTextFieldState(settings.hardcoverToken)
-    var showTmdb by remember { mutableStateOf(false) }
-    var showOmdb by remember { mutableStateOf(false) }
-    var showHardcover by remember { mutableStateOf(false) }
-    var letterboxdUsername by remember { mutableStateOf(settings.letterboxdUsername) }
-    var newLibName by remember { mutableStateOf("") }
-    var newLibKey by remember { mutableStateOf("") }
+    var showTmdb by rememberSaveable { mutableStateOf(false) }
+    var showOmdb by rememberSaveable { mutableStateOf(false) }
+    var showHardcover by rememberSaveable { mutableStateOf(false) }
+    var letterboxdUsername by rememberSaveable { mutableStateOf(settings.letterboxdUsername) }
+    var newLibName by rememberSaveable { mutableStateOf("") }
+    var newLibKey by rememberSaveable { mutableStateOf("") }
 
     LaunchedEffect(settings.tmdbApiKey) {
         if (tmdbState.text.toString() != settings.tmdbApiKey) {
@@ -97,6 +101,23 @@ fun SettingsScreen(
     }
     LaunchedEffect(settings.letterboxdUsername) {
         letterboxdUsername = settings.letterboxdUsername
+    }
+
+    val pendingConsentIntent by viewModel.pendingAuthConsentIntent.collectAsStateWithLifecycle()
+    val driveConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            viewModel.onCloudSyncConsentResult(result.data)
+        } else {
+            viewModel.onCloudSyncConsentCancelled()
+        }
+    }
+
+    LaunchedEffect(pendingConsentIntent) {
+        val intentSender = pendingConsentIntent ?: return@LaunchedEffect
+        viewModel.consumePendingAuthConsentIntent()
+        driveConsentLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -132,23 +153,135 @@ fun SettingsScreen(
         uri?.let { viewModel.selectAutoBackupFile(it) }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        if (state.isBusy) {
-            ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Text(state.busyLabel ?: "Working…", style = MaterialTheme.typography.bodyMedium)
-                    Spacer(Modifier.height(6.dp))
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+    val busyCard: @Composable () -> Unit = {
+        ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Text(state.busyLabel ?: "Working…", style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(6.dp))
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+        }
+    }
+
+    val cloudSyncCard: @Composable () -> Unit = {
+        // Cloud Sync (Google Drive appDataFolder)
+        SettingsCard(title = "Cloud Sync (Google Drive)") {
+            val accountLabel = settings.cloudSyncAccountEmail ?: "Not connected"
+            Text(
+                text = if (settings.isCloudSyncConnected) {
+                    "Signed in as $accountLabel"
+                } else {
+                    "Keep books, movies, TV shows, followed authors, and portable settings in sync across devices using private Google Drive app data."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            if (settings.isCloudSyncConnected) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Automatic Two-Way Sync", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "Sync on open, after edits, and every 6 hours",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = settings.cloudSyncEnabled,
+                        onCheckedChange = viewModel::setCloudSyncEnabled,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Sync API keys & tokens", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "Opt-in: share TMDB, OMDb, and Hardcover keys via Drive app data",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = settings.cloudSyncApiKeysEnabled,
+                        onCheckedChange = viewModel::setCloudSyncApiKeysEnabled,
+                    )
+                }
+
+                if (settings.cloudSyncNeedsReauth) {
+                    Button(
+                        onClick = viewModel::connectCloudSync,
+                        enabled = !state.isBusy && !state.isCloudSyncing,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Reconnect Google Drive")
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = viewModel::syncCloudNow,
+                        enabled = !state.isBusy && !state.isCloudSyncing,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(if (state.isCloudSyncing) "Syncing…" else "Sync Now")
+                    }
+                    OutlinedButton(
+                        onClick = viewModel::disconnectCloudSync,
+                        enabled = !state.isBusy && !state.isCloudSyncing,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Disconnect")
+                    }
+                }
+
+                val statusText = when {
+                    state.isCloudSyncing -> "Syncing with Google Drive…"
+                    settings.cloudSyncPendingPush -> "Local changes waiting to upload"
+                    settings.cloudSyncLastSyncedAt != null -> {
+                        val formatted = Instant.ofEpochMilli(settings.cloudSyncLastSyncedAt)
+                            .atZone(ZoneId.systemDefault())
+                            .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+                        "Last synced: $formatted"
+                    }
+                    else -> "Not synced yet"
+                }
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                settings.cloudSyncLastError?.let { err ->
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            } else {
+                Button(
+                    onClick = viewModel::connectCloudSync,
+                    enabled = !state.isBusy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Connect Google Drive")
                 }
             }
         }
+    }
 
+    val apiKeysCard: @Composable () -> Unit = {
         // API Keys & Integrations
         SettingsCard(title = "API Keys & Accounts") {
             OutlinedSecureTextField(
@@ -214,7 +347,9 @@ fun SettingsScreen(
                 Text("Save Keys & Username")
             }
         }
+    }
 
+    val liveSyncCard: @Composable () -> Unit = {
         // Live Sync Controls
         SettingsCard(title = "Live Sync & Radar") {
             Row(
@@ -333,7 +468,9 @@ fun SettingsScreen(
                 )
             }
         }
+    }
 
+    val streamingCard: @Composable () -> Unit = {
         // Streaming Services
         SettingsCard(title = "US Streaming Subscriptions") {
             Text(
@@ -354,7 +491,9 @@ fun SettingsScreen(
                 }
             }
         }
+    }
 
+    val libbyCard: @Composable () -> Unit = {
         // OverDrive / Libby libraries (dynamic)
         SettingsCard(title = "Libby / OverDrive Libraries") {
             Text(
@@ -426,7 +565,9 @@ fun SettingsScreen(
                 Text("Add Library")
             }
         }
+    }
 
+    val importExportCard: @Composable () -> Unit = {
         // Imports & Exports
         SettingsCard(title = "Import & Export") {
             OutlinedButton(
@@ -468,7 +609,9 @@ fun SettingsScreen(
                 Text("Merge Duplicate Movies & TV")
             }
         }
+    }
 
+    val safBackupCard: @Composable () -> Unit = {
         // SAF JSON Backup & Auto-Backup
         SettingsCard(title = "Rolling SAF JSON Backups") {
             Row(
@@ -553,7 +696,9 @@ fun SettingsScreen(
                 )
             }
         }
+    }
 
+    val appearanceCard: @Composable () -> Unit = {
         // Appearance
         SettingsCard(title = "Appearance") {
             Row(
@@ -561,7 +706,7 @@ fun SettingsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text("Dynamic Color", style = MaterialTheme.typography.titleSmall)
                     Text(
                         text = "Use Material You wallpaper colors on Android 12+",
@@ -574,6 +719,63 @@ fun SettingsScreen(
                     checked = settings.useDynamicColor,
                     onCheckedChange = viewModel::setUseDynamicColor,
                 )
+            }
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        val useTwoColumns = maxWidth >= 840.dp
+        val maxContentWidth = if (useTwoColumns) 1120.dp else 720.dp
+
+        Column(
+            modifier = Modifier
+                .widthIn(max = maxContentWidth)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            if (state.isBusy) {
+                busyCard()
+            }
+
+            if (useTwoColumns) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        cloudSyncCard()
+                        liveSyncCard()
+                        apiKeysCard()
+                        appearanceCard()
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        streamingCard()
+                        libbyCard()
+                        importExportCard()
+                        safBackupCard()
+                    }
+                }
+            } else {
+                cloudSyncCard()
+                apiKeysCard()
+                liveSyncCard()
+                streamingCard()
+                libbyCard()
+                importExportCard()
+                safBackupCard()
+                appearanceCard()
             }
         }
     }

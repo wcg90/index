@@ -91,8 +91,12 @@ jobs:
           SHORT_SHA="$(git rev-parse --short HEAD)"
           COMMIT_MSG="$(git log -1 --pretty=%s)"
           TAG="v${VERSION_NAME:-1.0.0}-run.${GITHUB_RUN_NUMBER}-${SHORT_SHA}"
-          NOTES="$(printf 'Automated release from `%s`: %s\n\n- **Version:** %s (`versionCode %s`)\n- **Assets:** `app-release.apk` and `app-release.aab` (signed with the unified release keystore for in-place updates & Google Play uploads)\n' \
-            "$SHORT_SHA" "$COMMIT_MSG" "${VERSION_NAME:-1.0.0}" "${VERSION_CODE:-unknown}")"
+          WHATS_NEW=""
+          if [ -f "distribution/whatsnew/whatsnew-en-US" ]; then
+            WHATS_NEW="$(cat distribution/whatsnew/whatsnew-en-US)"
+          fi
+          NOTES="$(printf '%s\n\nAutomated release from `%s`: %s\n\n- **Version:** %s (`versionCode %s`)\n- **Assets:** `app-release.apk` and `app-release.aab` (signed with the unified release keystore for in-place updates & Google Play uploads)\n' \
+            "$WHATS_NEW" "$SHORT_SHA" "$COMMIT_MSG" "${VERSION_NAME:-1.0.0}" "${VERSION_CODE:-unknown}")"
 
           gh release create "$TAG" "$APK_PATH" "$AAB_PATH" \
             --repo "${{ github.repository }}" \
@@ -108,6 +112,7 @@ jobs:
           releaseFiles: app/build/outputs/bundle/release/app-release.aab
           tracks: internal
           status: completed
+          whatsNewDirectory: distribution/whatsnew
 
       - name: Clean up signing files
         if: always()

@@ -5,6 +5,7 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.index.app.domain.model.BookFormat
 import com.index.app.domain.model.BookShelf
+import java.util.UUID
 
 @Entity(
     tableName = "books",
@@ -13,6 +14,8 @@ import com.index.app.domain.model.BookShelf
         Index(value = ["shelf"]),
         Index(value = ["seriesName"]),
         Index(value = ["hardcoverId"]),
+        Index(value = ["syncId"], unique = true),
+        Index(value = ["deletedAtEpochMs"]),
     ],
 )
 data class BookEntity(
@@ -49,4 +52,7 @@ data class BookEntity(
     val tagsJson: String? = null,
     val libbyAvailabilityMapJson: String? = null,
     val metadataUpdatedAtEpochMs: Long? = null,
+    val syncId: String = UUID.randomUUID().toString(),
+    val updatedAtEpochMs: Long = addedAtEpochMs,
+    val deletedAtEpochMs: Long? = null,
 )

@@ -7,6 +7,7 @@ import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import java.util.UUID
 
 @Database(
     entities = [
@@ -15,7 +16,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         FollowedAuthorEntity::class,
         RadarAlertEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 @TypeConverters(IndexTypeConverters::class)
@@ -50,12 +51,79 @@ abstract class IndexDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val now = System.currentTimeMillis()
+
+                db.execSQL("ALTER TABLE books ADD COLUMN syncId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE books ADD COLUMN updatedAtEpochMs INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE books ADD COLUMN deletedAtEpochMs INTEGER")
+
+                db.execSQL("ALTER TABLE watch_items ADD COLUMN syncId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE watch_items ADD COLUMN updatedAtEpochMs INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE watch_items ADD COLUMN deletedAtEpochMs INTEGER")
+
+                db.execSQL("ALTER TABLE followed_authors ADD COLUMN syncId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE followed_authors ADD COLUMN updatedAtEpochMs INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE followed_authors ADD COLUMN deletedAtEpochMs INTEGER")
+
+                // Backfill books with unique UUIDs and best-known update timestamp.
+                db.query("SELECT id, addedAtEpochMs, finishedAtEpochMs, startedAtEpochMs FROM books").use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(0)
+                        val added = if (cursor.isNull(1)) 0L else cursor.getLong(1)
+                        val finished = if (cursor.isNull(2)) 0L else cursor.getLong(2)
+                        val started = if (cursor.isNull(3)) 0L else cursor.getLong(3)
+                        val updated = maxOf(added, finished, started).takeIf { it > 0L } ?: now
+                        db.execSQL(
+                            "UPDATE books SET syncId = ?, updatedAtEpochMs = ? WHERE id = ?",
+                            arrayOf<Any>(UUID.randomUUID().toString(), updated, id),
+                        )
+                    }
+                }
+
+                // Backfill watch_items with unique UUIDs and best-known update timestamp.
+                db.query("SELECT id, addedAtEpochMs, watchedAtEpochMs FROM watch_items").use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(0)
+                        val added = if (cursor.isNull(1)) 0L else cursor.getLong(1)
+                        val watched = if (cursor.isNull(2)) 0L else cursor.getLong(2)
+                        val updated = maxOf(added, watched).takeIf { it > 0L } ?: now
+                        db.execSQL(
+                            "UPDATE watch_items SET syncId = ?, updatedAtEpochMs = ? WHERE id = ?",
+                            arrayOf<Any>(UUID.randomUUID().toString(), updated, id),
+                        )
+                    }
+                }
+
+                // Backfill followed_authors with unique UUIDs and best-known update timestamp.
+                db.query("SELECT id, lastCheckedAtEpochMs FROM followed_authors").use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(0)
+                        val checked = if (cursor.isNull(1)) 0L else cursor.getLong(1)
+                        val updated = checked.takeIf { it > 0L } ?: now
+                        db.execSQL(
+                            "UPDATE followed_authors SET syncId = ?, updatedAtEpochMs = ? WHERE id = ?",
+                            arrayOf<Any>(UUID.randomUUID().toString(), updated, id),
+                        )
+                    }
+                }
+
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_books_syncId` ON `books` (`syncId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_books_deletedAtEpochMs` ON `books` (`deletedAtEpochMs`)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_watch_items_syncId` ON `watch_items` (`syncId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_watch_items_deletedAtEpochMs` ON `watch_items` (`deletedAtEpochMs`)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_followed_authors_syncId` ON `followed_authors` (`syncId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_followed_authors_deletedAtEpochMs` ON `followed_authors` (`deletedAtEpochMs`)")
+            }
+        }
+
         fun build(context: Context): IndexDatabase = Room.databaseBuilder(
             context.applicationContext,
             IndexDatabase::class.java,
             DB_NAME,
         )
-            .addMigrations(MIGRATION_1_2)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
             .build()
     }
 }
