@@ -1,5 +1,9 @@
 # Index
 
+[![Build & Release](https://github.com/wcg90/index/actions/workflows/build-apk.yml/badge.svg)](https://github.com/wcg90/index/actions/workflows/build-apk.yml)
+[![Latest Release](https://img.shields.io/github/v/release/wcg90/index?label=release)](https://github.com/wcg90/index/releases/latest)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+
 Offline-first Android personal media library for books, movies, and TV with Radar release tracking, built with Kotlin, Jetpack Compose, and Material 3.
 
 ## Features
