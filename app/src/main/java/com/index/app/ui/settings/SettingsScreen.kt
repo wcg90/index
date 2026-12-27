@@ -2,6 +2,8 @@ package com.index.app.ui.settings
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -48,6 +50,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -73,6 +76,7 @@ fun SettingsScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val settings = state.settings
     val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
 
     val tmdbState = rememberTextFieldState(settings.tmdbApiKey)
     val omdbState = rememberTextFieldState(settings.omdbApiKey)
@@ -107,11 +111,7 @@ fun SettingsScreen(
     val driveConsentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            viewModel.onCloudSyncConsentResult(result.data)
-        } else {
-            viewModel.onCloudSyncConsentCancelled()
-        }
+        viewModel.onCloudSyncConsentResult(result.data, result.resultCode, activity)
     }
 
     LaunchedEffect(pendingConsentIntent) {
@@ -218,7 +218,7 @@ fun SettingsScreen(
 
                 if (settings.cloudSyncNeedsReauth) {
                     Button(
-                        onClick = viewModel::connectCloudSync,
+                        onClick = { viewModel.connectCloudSync(activity) },
                         enabled = !state.isBusy && !state.isCloudSyncing,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -271,7 +271,7 @@ fun SettingsScreen(
                 }
             } else {
                 Button(
-                    onClick = viewModel::connectCloudSync,
+                    onClick = { viewModel.connectCloudSync(activity) },
                     enabled = !state.isBusy,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -847,4 +847,10 @@ private fun SettingsCard(
             content()
         }
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

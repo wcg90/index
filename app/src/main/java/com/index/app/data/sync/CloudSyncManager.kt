@@ -1,5 +1,6 @@
 package com.index.app.data.sync
 
+import android.app.Activity
 import android.app.PendingIntent
 import android.content.Intent
 import com.index.app.data.preferences.SettingsRepository
@@ -159,18 +160,22 @@ class CloudSyncManager(
         scheduler.syncPeriodicSchedule(settings.cloudSyncEnabled && settings.isCloudSyncConnected)
     }
 
-    suspend fun connectInteractive(): CloudConnectResult {
+    suspend fun connectInteractive(activity: Activity? = null): CloudConnectResult {
         val existingEmail = localStore.getSettings().cloudSyncAccountEmail
-        return when (val auth = authProvider.authorize(existingEmail)) {
+        return when (val auth = authProvider.authorize(existingEmail, activity)) {
             is DriveAuthResult.NeedsConsent -> CloudConnectResult.NeedsConsent(auth.pendingIntent)
             is DriveAuthResult.Error -> CloudConnectResult.Error(auth.message)
             is DriveAuthResult.Authorized -> finalizeConnection(auth.accessToken, auth.accountEmail ?: existingEmail)
         }
     }
 
-    suspend fun completeInteractiveConnect(intentData: Intent?): CloudConnectResult {
+    suspend fun completeInteractiveConnect(
+        intentData: Intent?,
+        resultCode: Int = Activity.RESULT_OK,
+        activity: Activity? = null,
+    ): CloudConnectResult {
         val fallbackEmail = localStore.getSettings().cloudSyncAccountEmail
-        return when (val auth = authProvider.handleConsentIntent(intentData, fallbackEmail)) {
+        return when (val auth = authProvider.handleConsentIntent(intentData, fallbackEmail, resultCode, activity)) {
             is DriveAuthResult.NeedsConsent -> CloudConnectResult.NeedsConsent(auth.pendingIntent)
             is DriveAuthResult.Error -> CloudConnectResult.Error(auth.message)
             is DriveAuthResult.Authorized -> finalizeConnection(auth.accessToken, auth.accountEmail ?: fallbackEmail)

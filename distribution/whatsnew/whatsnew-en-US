@@ -1,5 +1,5 @@
-Added automatic two-way Google Drive cloud sync and large-screen UI improvements.
+Improved Google Drive cloud sync sign-in reliability and diagnostics.
 
-- Sync books, movies, TV shows, followed authors, and portable settings via private Google Drive app data with conflict-safe merging and first-sync deduplication
-- Syncs on open, after edits, and every 6 hours, plus Sync Now and optional API key sync in Settings
-- Responsive two-column Settings and two-pane Radar layouts for horizontal / Googlebook screens
+- Simplified Drive sign-in to request only the private app data scope
+- Uses host Activity context for interactive Google Drive consent
+- Displays detailed Play Services error information if authorization fails

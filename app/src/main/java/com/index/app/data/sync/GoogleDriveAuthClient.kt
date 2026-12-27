@@ -1,9 +1,12 @@
 package com.index.app.data.sync
 
 import android.accounts.Account
+import android.app.Activity
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import com.google.android.gms.auth.api.identity.AuthorizationClient
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
@@ -14,11 +17,11 @@ import com.index.app.data.remote.HttpClientFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.security.MessageDigest
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -39,8 +42,13 @@ sealed class DriveAuthResult {
 }
 
 interface DriveAuthProvider {
-    suspend fun authorize(accountEmail: String?): DriveAuthResult
-    suspend fun handleConsentIntent(data: Intent?, fallbackEmail: String?): DriveAuthResult
+    suspend fun authorize(accountEmail: String?, activity: Activity? = null): DriveAuthResult
+    suspend fun handleConsentIntent(
+        data: Intent?,
+        fallbackEmail: String?,
+        resultCode: Int = Activity.RESULT_OK,
+        activity: Activity? = null,
+    ): DriveAuthResult
     suspend fun revokeAccess(accountEmail: String?): Result<Unit>
 }
 
@@ -49,18 +57,22 @@ class PlayServicesDriveAuthClient(
     private val httpClient: OkHttpClient = HttpClientFactory.okHttpClient,
 ) : DriveAuthProvider {
 
-    private val authClient: AuthorizationClient = Identity.getAuthorizationClient(context.applicationContext)
+    private val appContext: Context = context.applicationContext
+    private val appAuthClient: AuthorizationClient = Identity.getAuthorizationClient(appContext)
     @Volatile
     private var lastAccessToken: String? = null
 
-    override suspend fun authorize(accountEmail: String?): DriveAuthResult {
+    private fun clientFor(activity: Activity?): AuthorizationClient =
+        if (activity != null) Identity.getAuthorizationClient(activity) else appAuthClient
+
+    override suspend fun authorize(accountEmail: String?, activity: Activity?): DriveAuthResult {
         val builder = AuthorizationRequest.builder()
             .setRequestedScopes(REQUESTED_SCOPES)
         if (!accountEmail.isNullOrBlank()) {
             builder.setAccount(Account(accountEmail, GOOGLE_ACCOUNT_TYPE))
         }
         return try {
-            val result = authClient.authorize(builder.build()).awaitTask()
+            val result = clientFor(activity).authorize(builder.build()).awaitTask()
             if (result.hasResolution()) {
                 val pendingIntent = result.pendingIntent
                 if (pendingIntent != null) {
@@ -91,24 +103,43 @@ class PlayServicesDriveAuthClient(
         }
     }
 
-    override suspend fun handleConsentIntent(data: Intent?, fallbackEmail: String?): DriveAuthResult {
+    override suspend fun handleConsentIntent(
+        data: Intent?,
+        fallbackEmail: String?,
+        resultCode: Int,
+        activity: Activity?,
+    ): DriveAuthResult {
         if (data == null) {
-            return DriveAuthResult.Error("Google Drive sign-in was cancelled.", needsReauth = false)
+            return DriveAuthResult.Error(
+                message = "Google Drive sign-in was cancelled (resultCode=$resultCode, no status data). " +
+                    getSigningInfoSummary(),
+                needsReauth = false,
+            )
         }
         return try {
-            val result = authClient.getAuthorizationResultFromIntent(data)
+            // Always parse intent data — Play Services embeds the real Status even on RESULT_CANCELED.
+            val result = clientFor(activity).getAuthorizationResultFromIntent(data)
             val token = result.accessToken
             if (token.isNullOrBlank()) {
-                DriveAuthResult.Error("Google Drive did not return an access token.", needsReauth = true)
+                DriveAuthResult.Error(
+                    "Google Drive did not return an access token (resultCode=$resultCode).",
+                    needsReauth = true,
+                )
             } else {
                 lastAccessToken = token
                 val email = fetchAccountEmail(token) ?: fallbackEmail?.takeIf { it.isNotBlank() }
                 DriveAuthResult.Authorized(accessToken = token, accountEmail = email)
             }
         } catch (e: ApiException) {
-            DriveAuthResult.Error(formatApiException(e), needsReauth = true)
+            DriveAuthResult.Error(
+                message = formatApiException(e, resultCode = resultCode),
+                needsReauth = true,
+            )
         } catch (e: Exception) {
-            DriveAuthResult.Error(e.message ?: "Failed to complete Google Drive authorization.", needsReauth = true)
+            DriveAuthResult.Error(
+                message = "${e.message ?: "Failed to complete Google Drive authorization."} (resultCode=$resultCode)",
+                needsReauth = true,
+            )
         }
     }
 
@@ -126,7 +157,7 @@ class PlayServicesDriveAuthClient(
     }
 
     private suspend fun fetchAccountEmail(accessToken: String): String? = withContext(Dispatchers.IO) {
-        fetchEmailFromDriveAbout(accessToken) ?: fetchEmailFromUserInfo(accessToken)
+        fetchEmailFromDriveAbout(accessToken)
     }
 
     private fun fetchEmailFromDriveAbout(accessToken: String): String? = runCatching {
@@ -143,25 +174,44 @@ class PlayServicesDriveAuthClient(
         }
     }.getOrNull()
 
-    private fun fetchEmailFromUserInfo(accessToken: String): String? = runCatching {
-        val request = Request.Builder()
-            .url("https://www.googleapis.com/oauth2/v3/userinfo")
-            .header("Authorization", "Bearer $accessToken")
-            .get()
-            .build()
-        httpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return@runCatching null
-            val body = response.body?.string().orEmpty()
-            CloudSyncJsonCodec.json.decodeFromString<UserInfoResponse>(body).email
-                ?.takeIf { it.isNotBlank() }
+    private fun formatApiException(e: ApiException, resultCode: Int? = null): String {
+        val statusMsg = e.statusMessage?.takeIf { it.isNotBlank() }
+        val resultSuffix = if (resultCode != null) ", resultCode=$resultCode" else ""
+        val base = when (e.statusCode) {
+            10 -> "Google OAuth misconfigured (code 10${resultSuffix}${statusMsg?.let { ": $it" } ?: ""})."
+            16 -> "Google Drive authorization canceled (code 16${resultSuffix}${statusMsg?.let { ": $it" } ?: ""})."
+            else -> "Google Play Services auth error (code ${e.statusCode}${resultSuffix}${statusMsg?.let { ": $it" } ?: ""})."
         }
-    }.getOrNull()
-
-    private fun formatApiException(e: ApiException): String = when (e.statusCode) {
-        10 -> "Google OAuth misconfigured (check package name and SHA-1 in Cloud Console)."
-        16 -> "Google Drive sign-in was cancelled."
-        else -> e.message ?: "Google Play Services auth error (${e.statusCode})."
+        return if (e.statusCode in DIAGNOSTIC_ERROR_CODES) {
+            "$base\n${getSigningInfoSummary()}"
+        } else {
+            base
+        }
     }
+
+    private fun getSigningInfoSummary(): String = runCatching {
+        val pkgName = appContext.packageName
+        val pm = appContext.packageManager
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val info = pm.getPackageInfo(pkgName, PackageManager.GET_SIGNING_CERTIFICATES)
+            val signingInfo = info.signingInfo
+            if (signingInfo == null) {
+                emptyArray()
+            } else if (signingInfo.hasMultipleSigners()) {
+                signingInfo.apkContentsSigners
+            } else {
+                signingInfo.signingCertificateHistory
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(pkgName, PackageManager.GET_SIGNATURES).signatures ?: emptyArray()
+        }
+        val sha1 = signatures.firstOrNull()?.toByteArray()?.let { bytes ->
+            MessageDigest.getInstance("SHA-1").digest(bytes)
+                .joinToString(":") { "%02X".format(it) }
+        } ?: "unknown"
+        "Package: $pkgName\nApp SHA-1: $sha1"
+    }.getOrElse { "Package: ${appContext.packageName} (SHA-1 unavailable)" }
 
     @Serializable
     private data class DriveAboutResponse(
@@ -173,20 +223,14 @@ class PlayServicesDriveAuthClient(
         val emailAddress: String? = null,
     )
 
-    @Serializable
-    private data class UserInfoResponse(
-        val email: String? = null,
-        @SerialName("email_verified") val emailVerified: Boolean? = null,
-    )
-
     companion object {
         const val DRIVE_APP_DATA_SCOPE = "https://www.googleapis.com/auth/drive.appdata"
-        const val EMAIL_SCOPE = "https://www.googleapis.com/auth/userinfo.email"
         const val GOOGLE_ACCOUNT_TYPE = "com.google"
+
+        private val DIAGNOSTIC_ERROR_CODES = setOf(8, 10, 16, 12500, 28444)
 
         val REQUESTED_SCOPES: List<Scope> = listOf(
             Scope(DRIVE_APP_DATA_SCOPE),
-            Scope(EMAIL_SCOPE),
         )
     }
 }

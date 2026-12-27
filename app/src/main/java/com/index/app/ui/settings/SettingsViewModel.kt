@@ -1,5 +1,6 @@
 package com.index.app.ui.settings
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.IntentSender
@@ -86,10 +87,10 @@ class SettingsViewModel(
 
     // --- Cloud Sync (Google Drive appDataFolder) ---
 
-    fun connectCloudSync() {
+    fun connectCloudSync(activity: Activity? = null) {
         viewModelScope.launch {
             setBusy(true, "Connecting Google Drive…")
-            when (val result = cloudSyncManager.connectInteractive()) {
+            when (val result = cloudSyncManager.connectInteractive(activity)) {
                 is CloudConnectResult.NeedsConsent -> {
                     _pendingAuthConsentIntent.value = result.pendingIntent.intentSender
                 }
@@ -108,10 +109,10 @@ class SettingsViewModel(
         _pendingAuthConsentIntent.value = null
     }
 
-    fun onCloudSyncConsentResult(data: Intent?) {
+    fun onCloudSyncConsentResult(data: Intent?, resultCode: Int, activity: Activity? = null) {
         viewModelScope.launch {
             setBusy(true, "Completing Google Drive sync…")
-            when (val result = cloudSyncManager.completeInteractiveConnect(data)) {
+            when (val result = cloudSyncManager.completeInteractiveConnect(data, resultCode, activity)) {
                 is CloudConnectResult.NeedsConsent -> {
                     _pendingAuthConsentIntent.value = result.pendingIntent.intentSender
                 }
@@ -124,10 +125,6 @@ class SettingsViewModel(
             }
             setBusy(false, null)
         }
-    }
-
-    fun onCloudSyncConsentCancelled() {
-        showDialog("Cancelled", "Google Drive connection was cancelled.")
     }
 
     fun setCloudSyncEnabled(enabled: Boolean) {

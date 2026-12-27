@@ -1,5 +1,6 @@
 package com.index.app
 
+import android.app.Activity
 import android.content.Intent
 import com.index.app.data.preferences.UserSettings
 import com.index.app.data.sync.CloudSyncLocalStore
@@ -92,8 +93,13 @@ class CloudSyncManagerTest {
     private class FakeAuthProvider(
         var result: DriveAuthResult = DriveAuthResult.Authorized("tok-1", "me@example.com"),
     ) : DriveAuthProvider {
-        override suspend fun authorize(accountEmail: String?): DriveAuthResult = result
-        override suspend fun handleConsentIntent(data: Intent?, fallbackEmail: String?): DriveAuthResult = result
+        override suspend fun authorize(accountEmail: String?, activity: Activity?): DriveAuthResult = result
+        override suspend fun handleConsentIntent(
+            data: Intent?,
+            fallbackEmail: String?,
+            resultCode: Int,
+            activity: Activity?,
+        ): DriveAuthResult = result
         override suspend fun revokeAccess(accountEmail: String?): Result<Unit> = Result.success(Unit)
     }
 
