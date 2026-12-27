@@ -1,5 +1,6 @@
-Improved Google Drive cloud sync sign-in reliability and diagnostics.
+Follow authors directly from the Books tab and stay in sync with Radar.
 
-- Simplified Drive sign-in to request only the private app data scope
-- Uses host Activity context for interactive Google Drive consent
-- Displays detailed Play Services error information if authorization fails
+- Tap any author name on book cards, search results, or details to follow on Radar or view their books
+- Compact Follow/Following toggle on book details with Undo snackbars
+- New Followed Authors filter chip, Grid View author subtitles, and active-card highlights
+- Tap followed authors in Radar to jump to their books, plus Hardcover links and smarter baseline checks on release alerts

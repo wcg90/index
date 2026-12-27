@@ -24,6 +24,7 @@ import com.index.app.data.local.FollowedAuthorEntity
 import com.index.app.data.local.IndexDatabase
 import com.index.app.data.local.RadarAlertEntity
 import com.index.app.data.local.WatchItemEntity
+import com.index.app.data.radar.RadarSyncEngine
 import com.index.app.data.remote.BookMetadataClient
 import com.index.app.data.remote.HardcoverClient
 import com.index.app.data.remote.HardcoverReleaseInfo
@@ -37,6 +38,7 @@ import com.index.app.domain.model.BookShelf
 import com.index.app.domain.model.ConfiguredLibbyLibrary
 import com.index.app.domain.model.LibraryAvailability
 import com.index.app.domain.model.MediaType
+import com.index.app.domain.model.RadarAlertType
 import com.index.app.domain.model.StreamingProvider
 import com.index.app.domain.model.WatchSearchResult
 import com.index.app.domain.model.WatchShelf
@@ -1328,6 +1330,33 @@ class IndexRepository(
             )
         }
         latest
+    }
+
+    suspend fun seedFollowedAuthorLatestReleaseIfConfigured(
+        authorId: Long,
+        rawHardcoverToken: String,
+    ) {
+        if (authorId <= 0L) return
+        val token = HardcoverClient.normalizeToken(rawHardcoverToken)
+        if (token.isBlank()) return
+        runCatching {
+            val author = followedAuthorDao.getAllSnapshot().firstOrNull { it.id == authorId } ?: return
+            if (!author.latestKnownBookTitle.isNullOrBlank()) return
+            val latest = checkFollowedAuthorRelease(author, token).getOrNull() ?: return
+            val date = latest.releaseDate?.trim()?.take(10)
+            if (RadarSyncEngine.shouldAlertAuthorRelease(null, latest.title, date)) {
+                insertRadarAlert(
+                    RadarAlertEntity(
+                        alertKey = "author:${author.id}:${latest.title.lowercase(Locale.ROOT)}",
+                        type = RadarAlertType.UPCOMING_RELEASE,
+                        title = "${author.name}: ${latest.title}",
+                        message = "Release date: $date",
+                        actionUrl = RadarSyncEngine.hardcoverBookUrl(latest.slug),
+                        createdAtEpochMs = System.currentTimeMillis(),
+                    ),
+                )
+            }
+        }
     }
 
     // --- Radar Alerts ---

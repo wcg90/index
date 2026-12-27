@@ -1,6 +1,8 @@
 package com.index.app.ui.books
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,20 +23,28 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LocalLibrary
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PersonRemove
+import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -58,6 +68,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.index.app.data.local.BookEntity
+import com.index.app.data.local.FollowedAuthorEntity
 import com.index.app.data.remote.LibbyLinks
 import com.index.app.data.remote.OverDriveClient
 import com.index.app.data.repository.IndexRepository
@@ -84,6 +95,10 @@ fun BookDetailView(
     onUpdatePage: (Int) -> Unit,
     onCheckLibby: () -> Unit,
     onRefreshMetadata: () -> Unit,
+    followedAuthor: FollowedAuthorEntity? = null,
+    authorBookCount: Int = 0,
+    onToggleFollowAuthor: (String) -> Unit = {},
+    onFilterByAuthor: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     var showDeleteConfirm by remember(book.id) { mutableStateOf(false) }
@@ -178,11 +193,134 @@ fun BookDetailView(
                     style = MaterialTheme.typography.headlineSmall,
                 )
                 if (book.author.isNotBlank()) {
-                    Text(
-                        text = book.author,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    var authorMenuExpanded by remember(book.id, book.author) { mutableStateOf(false) }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { authorMenuExpanded = true }
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = book.author,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Icon(
+                                    imageVector = Icons.Filled.ArrowDropDown,
+                                    contentDescription = "Author options",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = authorMenuExpanded,
+                                onDismissRequest = { authorMenuExpanded = false },
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = book.author,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (!followedAuthor?.latestKnownBookTitle.isNullOrBlank()) {
+                                        val date = followedAuthor?.latestKnownReleaseDate?.let { " ($it)" }.orEmpty()
+                                        Text(
+                                            text = "Latest: ${followedAuthor?.latestKnownBookTitle}$date",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = if (followedAuthor != null) Icons.Filled.PersonRemove else Icons.Filled.PersonAdd,
+                                            contentDescription = null,
+                                        )
+                                    },
+                                    text = {
+                                        Text(if (followedAuthor != null) "Unfollow on Radar" else "Follow on Radar")
+                                    },
+                                    onClick = {
+                                        authorMenuExpanded = false
+                                        onToggleFollowAuthor(book.author)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Filled.Search,
+                                            contentDescription = null,
+                                        )
+                                    },
+                                    text = {
+                                        Text(
+                                            if (authorBookCount > 1) "Show all $authorBookCount books" else "Show books by author",
+                                        )
+                                    },
+                                    onClick = {
+                                        authorMenuExpanded = false
+                                        onFilterByAuthor(book.author)
+                                    },
+                                )
+                            }
+                        }
+
+                        val isFollowing = followedAuthor != null
+                        val pillContainer = if (isFollowing) {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        }
+                        val pillContent = if (isFollowing) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        Surface(
+                            color = pillContainer,
+                            border = if (isFollowing) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onToggleFollowAuthor(book.author) },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (isFollowing) Icons.Filled.Radar else Icons.Filled.PersonAdd,
+                                    contentDescription = null,
+                                    tint = pillContent,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = if (isFollowing) "Following" else "Follow",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = pillContent,
+                                    fontWeight = if (isFollowing) FontWeight.SemiBold else FontWeight.Medium,
+                                )
+                            }
+                        }
+                    }
                 }
                 if (!book.seriesName.isNullOrBlank()) {
                     val pos = book.seriesPosition?.let { p ->

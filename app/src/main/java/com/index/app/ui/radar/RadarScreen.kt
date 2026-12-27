@@ -61,6 +61,7 @@ import com.index.app.data.preferences.UserSettings
 import com.index.app.data.radar.RadarNotificationHelper
 import com.index.app.domain.model.RadarAlertType
 import com.index.app.domain.model.RadarFrequency
+import com.index.app.ui.books.BooksViewModel
 import com.index.app.ui.watch.openExternalUrl
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -72,9 +73,18 @@ fun RadarScreen(
     container: IndexAppContainer,
     settings: UserSettings,
     onOpenTarget: (targetKind: String, targetItemId: Long) -> Unit = { _, _ -> },
+    onOpenAuthorInBooks: (String) -> Unit = {},
 ) {
     val repository = container.repository
+    val books by repository.observeBooks().collectAsStateWithLifecycle(initialValue = emptyList())
     val authors by repository.observeFollowedAuthors().collectAsStateWithLifecycle(initialValue = emptyList())
+    val authorBookCounts = remember(books) {
+        books
+            .map { BooksViewModel.normalizeAuthorKey(it.author) }
+            .filter { it.isNotEmpty() }
+            .groupingBy { it }
+            .eachCount()
+    }
     val activeAlerts by repository.observeActiveRadarAlerts().collectAsStateWithLifecycle(initialValue = emptyList())
     val allAlerts by repository.observeAllRadarAlerts().collectAsStateWithLifecycle(initialValue = emptyList())
     val scope = rememberCoroutineScope()
@@ -356,7 +366,12 @@ fun RadarScreen(
                     onClick = {
                         val name = authorName.trim()
                         if (name.isNotEmpty()) {
-                            scope.launch { repository.addFollowedAuthor(name) }
+                            scope.launch {
+                                val authorId = repository.addFollowedAuthor(name)
+                                if (authorId > 0L && settings.hardcoverToken.isNotBlank()) {
+                                    repository.seedFollowedAuthorLatestReleaseIfConfigured(authorId, settings.hardcoverToken)
+                                }
+                            }
                             authorName = ""
                         }
                     },
@@ -369,8 +384,11 @@ fun RadarScreen(
     }
 
     val authorCard: @Composable (com.index.app.data.local.FollowedAuthorEntity) -> Unit = { author ->
+        val bookCount = authorBookCounts[BooksViewModel.normalizeAuthorKey(author.name)] ?: 0
         ElevatedCard(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onOpenAuthorInBooks(author.name) },
             shape = RoundedCornerShape(12.dp),
         ) {
             Row(
@@ -382,6 +400,13 @@ fun RadarScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(author.name, style = MaterialTheme.typography.bodyLarge)
+                    if (bookCount > 0) {
+                        Text(
+                            text = "$bookCount ${if (bookCount == 1) "book" else "books"} in library",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                     author.latestKnownBookTitle?.let { latest ->
                         val date = author.latestKnownReleaseDate?.let { " ($it)" }.orEmpty()
                         Text(

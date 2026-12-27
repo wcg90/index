@@ -6,7 +6,9 @@ import androidx.lifecycle.viewModelScope
 import com.index.app.IndexAppContainer
 import com.index.app.data.importer.BookDeduplicator
 import com.index.app.data.local.BookEntity
+import com.index.app.data.local.FollowedAuthorEntity
 import com.index.app.data.preferences.SettingsRepository
+import com.index.app.data.remote.HardcoverClient
 import com.index.app.data.repository.IndexRepository
 import com.index.app.domain.model.BookFormat
 import com.index.app.domain.model.BookSearchResult
@@ -41,6 +43,7 @@ data class BooksUiState(
     val selectedFormat: BookFormat? = null,
     val selectedTag: String? = null,
     val libbyAvailableOnly: Boolean = false,
+    val followedAuthorsOnly: Boolean = false,
     val allTags: List<String> = emptyList(),
     val selectedSort: BookSort = BookSort.RECENTLY_ADDED,
     val searchQuery: String = "",
@@ -58,18 +61,30 @@ data class BooksUiState(
     val isRefreshingMetadata: Boolean = false,
     val statusMessage: String? = null,
     val canUndoDelete: Boolean = false,
+    val canUndoFollow: Boolean = false,
     val libbyLibraries: List<ConfiguredLibbyLibrary> = ConfiguredLibbyLibrary.DEFAULT_LIBRARIES,
-)
+    val followedAuthorsByKey: Map<String, FollowedAuthorEntity> = emptyMap(),
+    val hasHardcoverToken: Boolean = false,
+) {
+    fun findFollowedAuthor(rawAuthor: String): FollowedAuthorEntity? {
+        val key = BooksViewModel.normalizeAuthorKey(rawAuthor)
+        return if (key.isEmpty()) null else followedAuthorsByKey[key]
+    }
+
+    fun isAuthorFollowed(rawAuthor: String): Boolean = findFollowedAuthor(rawAuthor) != null
+}
 
 class BooksViewModel(
     private val repository: IndexRepository,
     private val settingsRepository: SettingsRepository,
+    private val seedFollowedAuthorOnFollow: Boolean = true,
 ) : ViewModel() {
 
     private val selectedShelf = MutableStateFlow<BookShelf?>(null)
     private val selectedFormat = MutableStateFlow<BookFormat?>(null)
     private val selectedTag = MutableStateFlow<String?>(null)
     private val libbyAvailableOnly = MutableStateFlow(false)
+    private val followedAuthorsOnly = MutableStateFlow(false)
     private val selectedSort = MutableStateFlow(BookSort.RECENTLY_ADDED)
     private val searchQuery = MutableStateFlow("")
     private val groupBySeries = MutableStateFlow(false)
@@ -85,7 +100,9 @@ class BooksViewModel(
     private val isRefreshingMetadata = MutableStateFlow(false)
     private val statusMessage = MutableStateFlow<String?>(null)
     private val canUndoDelete = MutableStateFlow(false)
+    private val canUndoFollow = MutableStateFlow(false)
     private var lastDeletedBook: BookEntity? = null
+    private var lastAuthorFollowAction: AuthorFollowUndo? = null
     private var inlineSearchJob: Job? = null
 
     private val filterFlow = combine(
@@ -93,16 +110,17 @@ class BooksViewModel(
         selectedFormat,
         selectedSort,
         combine(searchQuery, selectedTag) { q, t -> q to t },
-        combine(groupBySeries, libbyAvailableOnly) { g, l -> g to l },
-    ) { shelf, fmt, sort, qtPair, glPair ->
+        combine(groupBySeries, libbyAvailableOnly, followedAuthorsOnly) { g, l, f -> Triple(g, l, f) },
+    ) { shelf, fmt, sort, qtPair, glfTriple ->
         FilterParams(
             shelf = shelf,
             format = fmt,
             sort = sort,
             query = qtPair.first,
             tag = qtPair.second,
-            groupBySeries = glPair.first,
-            libbyAvailableOnly = glPair.second,
+            groupBySeries = glfTriple.first,
+            libbyAvailableOnly = glfTriple.second,
+            followedAuthorsOnly = glfTriple.third,
         )
     }
 
@@ -113,8 +131,8 @@ class BooksViewModel(
         checkingLibbyBookId,
         combine(
             combine(isBatchCheckingLibby, isRefreshingMetadata) { b, r -> b to r },
-            combine(statusMessage, canUndoDelete) { m, u -> m to u },
-        ) { br, mu -> br to mu },
+            combine(statusMessage, canUndoDelete, canUndoFollow) { m, u, f -> Triple(m, u, f) },
+        ) { br, muf -> br to muf },
     ) { results, searching, err, libbyId, tail ->
         RemoteParams(
             results = results,
@@ -125,6 +143,7 @@ class BooksViewModel(
             isRefreshingMetadata = tail.first.second,
             statusMessage = tail.second.first,
             canUndoDelete = tail.second.second,
+            canUndoFollow = tail.second.third,
         )
     }
 
@@ -137,13 +156,19 @@ class BooksViewModel(
         InlineSearchParams(results, searching, err, searchedQuery)
     }
 
-    val uiState: StateFlow<BooksUiState> = combine(
+    private val libraryFlow = combine(
         repository.observeBooks(),
+        repository.observeFollowedAuthors(),
+    ) { books, authors -> books to authors }
+
+    val uiState: StateFlow<BooksUiState> = combine(
+        libraryFlow,
         settingsRepository.settingsFlow,
         filterFlow,
         remoteFlow,
         inlineSearchFlow,
-    ) { books, settings, filter, remote, inline ->
+    ) { (books, followedAuthors), settings, filter, remote, inline ->
+        val followedAuthorsByKey = followedAuthors.associateBy { normalizeAuthorKey(it.name) }
         val allTags = books
             .flatMap { IndexRepository.decodeStringList(it.tagsJson) }
             .distinctBy { it.lowercase(Locale.ROOT) }
@@ -158,7 +183,9 @@ class BooksViewModel(
                 IndexRepository.resolveLibbyAvailabilityMap(book, settings.libbyLibraries).values.any { avail ->
                     avail.ebook?.isAvailable == true || avail.audiobook?.isAvailable == true
                 }
-            shelfMatch && formatMatch && queryMatch && tagMatch && libbyMatch
+            val followedMatch = !filter.followedAuthorsOnly ||
+                (normalizeAuthorKey(book.author) in followedAuthorsByKey)
+            shelfMatch && formatMatch && queryMatch && tagMatch && libbyMatch && followedMatch
         }
         val sorted = when (filter.sort) {
             BookSort.RECENTLY_ADDED -> filtered.sortedByDescending { it.addedAtEpochMs }
@@ -189,6 +216,7 @@ class BooksViewModel(
             selectedFormat = filter.format,
             selectedTag = filter.tag,
             libbyAvailableOnly = filter.libbyAvailableOnly,
+            followedAuthorsOnly = filter.followedAuthorsOnly,
             allTags = allTags,
             selectedSort = filter.sort,
             searchQuery = filter.query,
@@ -206,7 +234,10 @@ class BooksViewModel(
             isRefreshingMetadata = remote.isRefreshingMetadata,
             statusMessage = remote.statusMessage,
             canUndoDelete = remote.canUndoDelete,
+            canUndoFollow = remote.canUndoFollow,
             libbyLibraries = settings.libbyLibraries,
+            followedAuthorsByKey = followedAuthorsByKey,
+            hasHardcoverToken = HardcoverClient.normalizeToken(settings.hardcoverToken).isNotBlank(),
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BooksUiState())
 
@@ -294,9 +325,80 @@ class BooksViewModel(
         groupBySeries.value = !groupBySeries.value
     }
 
+    fun toggleFollowedAuthorsOnly() {
+        followedAuthorsOnly.value = !followedAuthorsOnly.value
+    }
+
+    fun filterBooksByAuthor(rawAuthor: String) {
+        val clean = BookDeduplicator.normalizeAuthor(rawAuthor)
+        if (clean.isEmpty()) return
+        selectedShelf.value = null
+        selectedFormat.value = null
+        selectedTag.value = null
+        libbyAvailableOnly.value = false
+        followedAuthorsOnly.value = false
+        updateSearchQuery(clean)
+    }
+
+    fun toggleFollowAuthor(rawAuthor: String) {
+        val clean = BookDeduplicator.normalizeAuthor(rawAuthor)
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            lastDeletedBook = null
+            canUndoDelete.value = false
+            val targetKey = normalizeAuthorKey(clean)
+            val existing = repository.getFollowedAuthorsSnapshot()
+                .firstOrNull { normalizeAuthorKey(it.name) == targetKey }
+            if (existing != null) {
+                repository.deleteFollowedAuthor(existing)
+                lastAuthorFollowAction = AuthorFollowUndo(existing.name, wasFollowed = true)
+                canUndoFollow.value = true
+                statusMessage.value = "Unfollowed ${existing.name}"
+            } else {
+                val authorId = repository.addFollowedAuthor(clean)
+                lastAuthorFollowAction = AuthorFollowUndo(clean, wasFollowed = false)
+                canUndoFollow.value = true
+                val token = settingsRepository.getSnapshot().hardcoverToken
+                val hasToken = HardcoverClient.normalizeToken(token).isNotBlank()
+                statusMessage.value = if (hasToken) {
+                    "Following $clean on Radar"
+                } else {
+                    "Following $clean (add a Hardcover token in Settings for release alerts)"
+                }
+                if (seedFollowedAuthorOnFollow && hasToken && authorId > 0L) {
+                    launch {
+                        repository.seedFollowedAuthorLatestReleaseIfConfigured(authorId, token)
+                    }
+                }
+            }
+        }
+    }
+
+    fun undoFollowAuthor() {
+        val action = lastAuthorFollowAction ?: return
+        lastAuthorFollowAction = null
+        canUndoFollow.value = false
+        viewModelScope.launch {
+            if (action.wasFollowed) {
+                repository.addFollowedAuthor(action.authorName)
+                statusMessage.value = "Following ${action.authorName} again"
+            } else {
+                val targetKey = normalizeAuthorKey(action.authorName)
+                val existing = repository.getFollowedAuthorsSnapshot()
+                    .firstOrNull { normalizeAuthorKey(it.name) == targetKey }
+                if (existing != null) {
+                    repository.deleteFollowedAuthor(existing)
+                }
+                statusMessage.value = "Unfollowed ${action.authorName}"
+            }
+        }
+    }
+
     fun clearStatusMessage() {
         statusMessage.value = null
         canUndoDelete.value = false
+        canUndoFollow.value = false
+        lastAuthorFollowAction = null
     }
 
     fun searchRemote(query: String) {
@@ -420,6 +522,8 @@ class BooksViewModel(
 
     fun deleteBook(book: BookEntity) {
         viewModelScope.launch {
+            lastAuthorFollowAction = null
+            canUndoFollow.value = false
             lastDeletedBook = book
             repository.deleteBook(book)
             canUndoDelete.value = true
@@ -515,6 +619,11 @@ class BooksViewModel(
         }
     }
 
+    private data class AuthorFollowUndo(
+        val authorName: String,
+        val wasFollowed: Boolean,
+    )
+
     private data class FilterParams(
         val shelf: BookShelf?,
         val format: BookFormat?,
@@ -523,6 +632,7 @@ class BooksViewModel(
         val tag: String?,
         val groupBySeries: Boolean,
         val libbyAvailableOnly: Boolean,
+        val followedAuthorsOnly: Boolean,
     )
 
     private data class RemoteParams(
@@ -534,6 +644,7 @@ class BooksViewModel(
         val isRefreshingMetadata: Boolean,
         val statusMessage: String?,
         val canUndoDelete: Boolean,
+        val canUndoFollow: Boolean,
     )
 
     private data class InlineSearchParams(
@@ -544,6 +655,9 @@ class BooksViewModel(
     )
 
     companion object {
+        fun normalizeAuthorKey(raw: String): String =
+            BookDeduplicator.normalizeAuthor(raw).lowercase(Locale.ROOT)
+
         fun factory(container: IndexAppContainer): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")

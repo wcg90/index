@@ -164,6 +164,7 @@ fun IndexApp(
         var showGoogleTvBulkSheet by remember { mutableStateOf(false) }
         var showAskGeminiSheet by remember { mutableStateOf(false) }
         var booksFocusTrigger by remember { mutableIntStateOf(0) }
+        var booksAuthorFilterTrigger by remember { mutableIntStateOf(0) }
         var moviesFocusTrigger by remember { mutableIntStateOf(0) }
         var tvFocusTrigger by remember { mutableIntStateOf(0) }
 
@@ -353,6 +354,7 @@ fun IndexApp(
                                 BooksScreen(
                                     viewModel = booksVm,
                                     focusSearchTrigger = booksFocusTrigger,
+                                    authorFilterTrigger = booksAuthorFilterTrigger,
                                     isExpandedLayout = isExpanded,
                                     selectedBookId = selectedBookId,
                                     onSelectBook = { selectedBookId = it },
@@ -416,6 +418,12 @@ fun IndexApp(
                                     container = container,
                                     settings = settings,
                                     onOpenTarget = ::openTarget,
+                                    onOpenAuthorInBooks = { authorName ->
+                                        booksVm.filterBooksByAuthor(authorName)
+                                        if (!isExpanded) selectedBookId = null
+                                        booksAuthorFilterTrigger++
+                                        navigateToTab(IndexTab.BOOKS.route)
+                                    },
                                 )
                             }
                             composable(ROUTE_SETTINGS) {

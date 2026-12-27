@@ -154,13 +154,14 @@ class RadarSyncEngine(
                 val latest = repository.checkFollowedAuthorRelease(author, settings.hardcoverToken)
                     .getOrNull() ?: continue
                 val date = latest.releaseDate?.take(10)
-                if (latest.title != author.latestKnownBookTitle && date != null) {
+                if (shouldAlertAuthorRelease(author.latestKnownBookTitle, latest.title, date)) {
                     val inserted = repository.insertRadarAlert(
                         RadarAlertEntity(
                             alertKey = "author:${author.id}:${latest.title.lowercase()}",
                             type = RadarAlertType.UPCOMING_RELEASE,
                             title = "${author.name}: ${latest.title}",
                             message = "Release date: $date",
+                            actionUrl = hardcoverBookUrl(latest.slug),
                             createdAtEpochMs = now,
                         ),
                     )
@@ -235,5 +236,25 @@ class RadarSyncEngine(
     companion object {
         const val MAX_BOOKS_PER_SYNC = 20
         const val MAX_WATCH_PER_SYNC = 25
+        const val BASELINE_ALERT_LOOKBACK_DAYS = 30L
+
+        internal fun hardcoverBookUrl(slug: String?): String? =
+            slug?.trim()?.takeIf { it.isNotEmpty() }?.let { "https://hardcover.app/books/$it" }
+
+        internal fun shouldAlertAuthorRelease(
+            previousKnownTitle: String?,
+            latestTitle: String,
+            releaseDate: String?,
+            today: LocalDate = LocalDate.now(),
+        ): Boolean {
+            val cleanTitle = latestTitle.trim()
+            if (cleanTitle.isEmpty()) return false
+            val dateStr = releaseDate?.trim()?.take(10)?.takeIf { it.isNotEmpty() } ?: return false
+            if (!previousKnownTitle.isNullOrBlank()) {
+                return !cleanTitle.equals(previousKnownTitle.trim(), ignoreCase = true)
+            }
+            val parsed = runCatching { LocalDate.parse(dateStr) }.getOrNull() ?: return false
+            return !parsed.isBefore(today.minusDays(BASELINE_ALERT_LOOKBACK_DAYS))
+        }
     }
 }

@@ -1,6 +1,7 @@
 package com.index.app.ui.books
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -40,10 +41,14 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.LocalLibrary
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PersonRemove
+import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -79,13 +84,16 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.index.app.data.importer.BookDeduplicator
 import com.index.app.data.local.BookEntity
+import com.index.app.data.local.FollowedAuthorEntity
 import com.index.app.data.remote.OverDriveClient
 import com.index.app.data.repository.IndexRepository
 import com.index.app.domain.model.BookFormat
@@ -106,6 +114,7 @@ fun BooksScreen(
     viewModel: BooksViewModel,
     searchFocusRequester: FocusRequester = remember { FocusRequester() },
     focusSearchTrigger: Int = 0,
+    authorFilterTrigger: Int = 0,
     isExpandedLayout: Boolean = false,
     selectedBookId: Long? = null,
     onSelectBook: (Long?) -> Unit = {},
@@ -133,6 +142,27 @@ fun BooksScreen(
     val selectedBook = remember(selectedBookId, state.allBooks) {
         selectedBookId?.let { id -> state.allBooks.firstOrNull { it.id == id } }
     }
+    val authorBookCounts = remember(state.allBooks) {
+        state.allBooks
+            .map { BooksViewModel.normalizeAuthorKey(it.author) }
+            .filter { it.isNotEmpty() }
+            .groupingBy { it }
+            .eachCount()
+    }
+    val filterByAuthor: (String) -> Unit = { rawAuthor ->
+        val clean = BookDeduplicator.normalizeAuthor(rawAuthor)
+        if (clean.isNotEmpty()) {
+            searchScope = BookSearchScope.LIBRARY
+            viewModel.filterBooksByAuthor(clean)
+            if (!isExpandedLayout) onSelectBook(null)
+        }
+    }
+
+    LaunchedEffect(authorFilterTrigger) {
+        if (authorFilterTrigger > 0) {
+            searchScope = BookSearchScope.LIBRARY
+        }
+    }
 
     LaunchedEffect(focusSearchTrigger) {
         if (focusSearchTrigger > 0) {
@@ -148,15 +178,20 @@ fun BooksScreen(
         }
     }
 
-    LaunchedEffect(state.statusMessage, state.canUndoDelete) {
+    LaunchedEffect(state.statusMessage, state.canUndoDelete, state.canUndoFollow) {
         state.statusMessage?.let { msg ->
+            val hasUndo = state.canUndoDelete || state.canUndoFollow
             val result = snackbarHostState.showSnackbar(
                 message = msg,
-                actionLabel = if (state.canUndoDelete) "Undo" else null,
-                duration = if (state.canUndoDelete) SnackbarDuration.Long else SnackbarDuration.Short,
+                actionLabel = if (hasUndo) "Undo" else null,
+                duration = if (hasUndo) SnackbarDuration.Long else SnackbarDuration.Short,
             )
-            if (result == SnackbarResult.ActionPerformed && state.canUndoDelete) {
-                viewModel.undoDeleteBook()
+            if (result == SnackbarResult.ActionPerformed && hasUndo) {
+                if (state.canUndoDelete) {
+                    viewModel.undoDeleteBook()
+                } else {
+                    viewModel.undoFollowAuthor()
+                }
             } else {
                 viewModel.clearStatusMessage()
             }
@@ -182,6 +217,10 @@ fun BooksScreen(
                 onUpdatePage = { page -> viewModel.updateCurrentPage(selectedBook, page) },
                 onCheckLibby = { viewModel.checkLibby(selectedBook) {} },
                 onRefreshMetadata = { viewModel.refreshBookMetadata(selectedBook) },
+                followedAuthor = state.findFollowedAuthor(selectedBook.author),
+                authorBookCount = authorBookCounts[BooksViewModel.normalizeAuthorKey(selectedBook.author)] ?: 0,
+                onToggleFollowAuthor = viewModel::toggleFollowAuthor,
+                onFilterByAuthor = filterByAuthor,
             )
             SnackbarHost(
                 hostState = snackbarHostState,
@@ -316,6 +355,16 @@ fun BooksScreen(
                                 },
                                 label = { Text("Libby Available") },
                             )
+                            if (state.followedAuthorsByKey.isNotEmpty() || state.followedAuthorsOnly) {
+                                FilterChip(
+                                    selected = state.followedAuthorsOnly,
+                                    onClick = viewModel::toggleFollowedAuthorsOnly,
+                                    leadingIcon = {
+                                        Icon(Icons.Filled.Radar, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    },
+                                    label = { Text("Followed Authors") },
+                                )
+                            }
                             AssistChip(
                                 onClick = viewModel::checkLibbyForUpNext,
                                 enabled = !state.isBatchCheckingLibby,
@@ -477,6 +526,7 @@ fun BooksScreen(
                                 items(state.filteredBooks, key = { it.id }) { book ->
                                     BookGridTile(
                                         book = book,
+                                        isAuthorFollowed = state.isAuthorFollowed(book.author),
                                         onClick = { onSelectBook(book.id) },
                                     )
                                 }
@@ -511,8 +561,12 @@ fun BooksScreen(
                                                 book = book,
                                                 libbyLibraries = state.libbyLibraries,
                                                 isSelected = isExpandedLayout && selectedBookId == book.id,
+                                                followedAuthor = state.findFollowedAuthor(book.author),
+                                                authorBookCount = authorBookCounts[BooksViewModel.normalizeAuthorKey(book.author)] ?: 0,
                                                 onClick = { onSelectBook(book.id) },
                                                 onQuickMoveShelf = { shelf -> viewModel.quickMoveShelf(book, shelf) },
+                                                onToggleFollowAuthor = viewModel::toggleFollowAuthor,
+                                                onFilterByAuthor = filterByAuthor,
                                             )
                                         }
                                     }
@@ -522,8 +576,12 @@ fun BooksScreen(
                                             book = book,
                                             libbyLibraries = state.libbyLibraries,
                                             isSelected = isExpandedLayout && selectedBookId == book.id,
+                                            followedAuthor = state.findFollowedAuthor(book.author),
+                                            authorBookCount = authorBookCounts[BooksViewModel.normalizeAuthorKey(book.author)] ?: 0,
                                             onClick = { onSelectBook(book.id) },
                                             onQuickMoveShelf = { shelf -> viewModel.quickMoveShelf(book, shelf) },
+                                            onToggleFollowAuthor = viewModel::toggleFollowAuthor,
+                                            onFilterByAuthor = filterByAuthor,
                                         )
                                     }
                                 }
@@ -531,7 +589,8 @@ fun BooksScreen(
                         }
                     } else {
                         val otherFilterMatches = if (state.filteredBooks.isEmpty() &&
-                            (state.selectedShelf != null || state.selectedFormat != null || state.selectedTag != null || state.libbyAvailableOnly)
+                            (state.selectedShelf != null || state.selectedFormat != null || state.selectedTag != null ||
+                                state.libbyAvailableOnly || state.followedAuthorsOnly)
                         ) {
                             state.allBooks.count { LibrarySearchMatcher.matchesBookQuery(it, trimmedQuery) }
                         } else {
@@ -580,7 +639,11 @@ fun BooksScreen(
                                         items(visibleLocalBooks, key = { "compact_${it.id}" }) { book ->
                                             CompactBookRow(
                                                 book = book,
+                                                followedAuthor = state.findFollowedAuthor(book.author),
+                                                authorBookCount = authorBookCounts[BooksViewModel.normalizeAuthorKey(book.author)] ?: 0,
                                                 onClick = { onSelectBook(book.id) },
+                                                onToggleFollowAuthor = viewModel::toggleFollowAuthor,
+                                                onFilterByAuthor = filterByAuthor,
                                             )
                                         }
                                     } else {
@@ -589,8 +652,12 @@ fun BooksScreen(
                                                 book = book,
                                                 libbyLibraries = state.libbyLibraries,
                                                 isSelected = isExpandedLayout && selectedBookId == book.id,
+                                                followedAuthor = state.findFollowedAuthor(book.author),
+                                                authorBookCount = authorBookCounts[BooksViewModel.normalizeAuthorKey(book.author)] ?: 0,
                                                 onClick = { onSelectBook(book.id) },
                                                 onQuickMoveShelf = { shelf -> viewModel.quickMoveShelf(book, shelf) },
+                                                onToggleFollowAuthor = viewModel::toggleFollowAuthor,
+                                                onFilterByAuthor = filterByAuthor,
                                             )
                                         }
                                     }
@@ -608,6 +675,8 @@ fun BooksScreen(
                                                         viewModel.selectShelf(null)
                                                         viewModel.selectFormat(null)
                                                         viewModel.selectTag(null)
+                                                        if (state.libbyAvailableOnly) viewModel.toggleLibbyAvailableOnly()
+                                                        if (state.followedAuthorsOnly) viewModel.toggleFollowedAuthorsOnly()
                                                     },
                                                     contentPadding = PaddingValues(0.dp),
                                                 ) {
@@ -710,8 +779,12 @@ fun BooksScreen(
                                         RemoteBookResultCard(
                                             result = result,
                                             existingBook = existingBook,
+                                            followedAuthor = state.findFollowedAuthor(result.author),
+                                            authorBookCount = authorBookCounts[BooksViewModel.normalizeAuthorKey(result.author)] ?: 0,
                                             onAdd = { viewModel.addFromSearch(result, quickAddShelf, quickAddFormat) },
                                             onOpenExisting = { book -> onSelectBook(book.id) },
+                                            onToggleFollowAuthor = viewModel::toggleFollowAuthor,
+                                            onFilterByAuthor = filterByAuthor,
                                         )
                                     }
                                     if (!state.isSearchingInlineRemote &&
@@ -776,6 +849,10 @@ fun BooksScreen(
                                 onUpdatePage = { page -> viewModel.updateCurrentPage(selectedBook, page) },
                                 onCheckLibby = { viewModel.checkLibby(selectedBook) {} },
                                 onRefreshMetadata = { viewModel.refreshBookMetadata(selectedBook) },
+                                followedAuthor = state.findFollowedAuthor(selectedBook.author),
+                                authorBookCount = authorBookCounts[BooksViewModel.normalizeAuthorKey(selectedBook.author)] ?: 0,
+                                onToggleFollowAuthor = viewModel::toggleFollowAuthor,
+                                onFilterByAuthor = filterByAuthor,
                             )
                         } else {
                             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -821,6 +898,7 @@ fun BooksScreen(
 @Composable
 private fun BookGridTile(
     book: BookEntity,
+    isAuthorFollowed: Boolean = false,
     onClick: () -> Unit,
 ) {
     ElevatedCard(
@@ -876,6 +954,32 @@ private fun BookGridTile(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (book.author.isNotBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        if (isAuthorFollowed) {
+                            Icon(
+                                imageVector = Icons.Filled.Radar,
+                                contentDescription = "Followed on Radar",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
+                        Text(
+                            text = book.author,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (isAuthorFollowed) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
                 Text(
                     text = book.shelf.displayName,
                     style = MaterialTheme.typography.labelSmall,
@@ -895,9 +999,142 @@ private fun BookGridTile(
 }
 
 @Composable
+private fun AuthorNameWithMenu(
+    authorName: String,
+    followedAuthor: FollowedAuthorEntity?,
+    authorBookCount: Int,
+    textStyle: TextStyle = MaterialTheme.typography.bodyMedium,
+    onToggleFollowAuthor: (String) -> Unit,
+    onFilterByAuthor: (String) -> Unit,
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    Box {
+        if (followedAuthor != null) {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { menuExpanded = true },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Radar,
+                        contentDescription = "Followed on Radar",
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = authorName,
+                        style = textStyle,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { menuExpanded = true }
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = authorName,
+                    style = textStyle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Icon(
+                    imageVector = Icons.Filled.ArrowDropDown,
+                    contentDescription = "Author options",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = authorName,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!followedAuthor?.latestKnownBookTitle.isNullOrBlank()) {
+                    val date = followedAuthor?.latestKnownReleaseDate?.let { " ($it)" }.orEmpty()
+                    Text(
+                        text = "Latest: ${followedAuthor?.latestKnownBookTitle}$date",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            HorizontalDivider()
+            DropdownMenuItem(
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (followedAuthor != null) Icons.Filled.PersonRemove else Icons.Filled.PersonAdd,
+                        contentDescription = null,
+                    )
+                },
+                text = {
+                    Text(if (followedAuthor != null) "Unfollow on Radar" else "Follow on Radar")
+                },
+                onClick = {
+                    menuExpanded = false
+                    onToggleFollowAuthor(authorName)
+                },
+            )
+            DropdownMenuItem(
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.Search,
+                        contentDescription = null,
+                    )
+                },
+                text = {
+                    Text(
+                        if (authorBookCount > 1) "Show all $authorBookCount books" else "Show books by author",
+                    )
+                },
+                onClick = {
+                    menuExpanded = false
+                    onFilterByAuthor(authorName)
+                },
+            )
+        }
+    }
+}
+
+@Composable
 private fun CompactBookRow(
     book: BookEntity,
+    followedAuthor: FollowedAuthorEntity?,
+    authorBookCount: Int,
     onClick: () -> Unit,
+    onToggleFollowAuthor: (String) -> Unit,
+    onFilterByAuthor: (String) -> Unit,
 ) {
     ElevatedCard(
         modifier = Modifier
@@ -944,12 +1181,13 @@ private fun CompactBookRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (book.author.isNotBlank()) {
-                    Text(
-                        text = book.author,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    AuthorNameWithMenu(
+                        authorName = book.author,
+                        followedAuthor = followedAuthor,
+                        authorBookCount = authorBookCount,
+                        textStyle = MaterialTheme.typography.bodySmall,
+                        onToggleFollowAuthor = onToggleFollowAuthor,
+                        onFilterByAuthor = onFilterByAuthor,
                     )
                 }
             }
@@ -967,8 +1205,12 @@ private fun CompactBookRow(
 private fun RemoteBookResultCard(
     result: BookSearchResult,
     existingBook: BookEntity?,
+    followedAuthor: FollowedAuthorEntity?,
+    authorBookCount: Int,
     onAdd: () -> Unit,
     onOpenExisting: (BookEntity) -> Unit,
+    onToggleFollowAuthor: (String) -> Unit,
+    onFilterByAuthor: (String) -> Unit,
 ) {
     ElevatedCard(
         modifier = Modifier
@@ -1017,12 +1259,21 @@ private fun RemoteBookResultCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (result.author.isNotBlank()) {
+                    AuthorNameWithMenu(
+                        authorName = result.author,
+                        followedAuthor = followedAuthor,
+                        authorBookCount = authorBookCount,
+                        textStyle = MaterialTheme.typography.bodySmall,
+                        onToggleFollowAuthor = onToggleFollowAuthor,
+                        onFilterByAuthor = onFilterByAuthor,
+                    )
+                }
                 val ratingMeta = result.communityRating?.takeIf { it > 0.0 }?.let { avg ->
                     val src = result.communityRatingSource?.takeIf { it.isNotBlank() } ?: "Rating"
                     "$src ${String.format(Locale.US, "%.2f", avg)}"
                 } ?: result.communityRatingSource?.takeIf { it.isNotBlank() }
                 val meta = listOfNotNull(
-                    result.author.takeIf { it.isNotBlank() },
                     result.releaseDate?.take(4)?.takeIf { it.isNotBlank() },
                     ratingMeta,
                     result.pageCount?.takeIf { it > 0 }?.let { "$it pp" },
@@ -1078,14 +1329,32 @@ private fun BookCard(
     book: BookEntity,
     libbyLibraries: List<ConfiguredLibbyLibrary>,
     isSelected: Boolean = false,
+    followedAuthor: FollowedAuthorEntity?,
+    authorBookCount: Int,
     onClick: () -> Unit,
     onQuickMoveShelf: (BookShelf) -> Unit,
+    onToggleFollowAuthor: (String) -> Unit,
+    onFilterByAuthor: (String) -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
     ElevatedCard(
+        colors = if (isSelected) {
+            CardDefaults.elevatedCardColors(
+                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f),
+            )
+        } else {
+            CardDefaults.elevatedCardColors()
+        },
         modifier = Modifier
             .fillMaxWidth()
+            .then(
+                if (isSelected) {
+                    Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(16.dp))
+                } else {
+                    Modifier
+                },
+            )
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(16.dp),
     ) {
@@ -1160,17 +1429,40 @@ private fun BookCard(
                                         },
                                     )
                                 }
+                                if (book.author.isNotBlank()) {
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = if (followedAuthor != null) Icons.Filled.PersonRemove else Icons.Filled.PersonAdd,
+                                                contentDescription = null,
+                                            )
+                                        },
+                                        text = {
+                                            Text(
+                                                text = if (followedAuthor != null) "Unfollow ${book.author}" else "Follow ${book.author}",
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onToggleFollowAuthor(book.author)
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
 
                     if (book.author.isNotBlank()) {
-                        Text(
-                            text = book.author,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        AuthorNameWithMenu(
+                            authorName = book.author,
+                            followedAuthor = followedAuthor,
+                            authorBookCount = authorBookCount,
+                            textStyle = MaterialTheme.typography.bodyMedium,
+                            onToggleFollowAuthor = onToggleFollowAuthor,
+                            onFilterByAuthor = onFilterByAuthor,
                         )
                     }
 
