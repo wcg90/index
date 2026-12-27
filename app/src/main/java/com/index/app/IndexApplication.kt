@@ -9,6 +9,7 @@ import com.index.app.data.preferences.SettingsRepository
 import com.index.app.data.radar.RadarSyncEngine
 import com.index.app.data.radar.RadarSyncScheduler
 import com.index.app.data.repository.IndexRepository
+import com.index.app.feedback.LocalCrashReporter
 import com.index.app.data.sync.CloudSyncManager
 import com.index.app.data.sync.GoogleDriveAppDataClient
 import com.index.app.data.sync.IndexCloudSyncLocalStore
@@ -68,6 +69,7 @@ class IndexApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        LocalCrashReporter.install(this)
         container = IndexAppContainer(this, appScope)
         appScope.launch {
             container.settingsRepository.migratePlaintextSecretsIfNeeded()

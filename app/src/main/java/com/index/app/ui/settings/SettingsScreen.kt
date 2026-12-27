@@ -723,6 +723,12 @@ fun SettingsScreen(
         }
     }
 
+    val feedbackCard: @Composable () -> Unit = {
+        SettingsCard(title = "Feedback & Support") {
+            FeedbackSupportContent(showHeaderTitle = false)
+        }
+    }
+
     BoxWithConstraints(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter,
@@ -765,6 +771,7 @@ fun SettingsScreen(
                         libbyCard()
                         importExportCard()
                         safBackupCard()
+                        feedbackCard()
                     }
                 }
             } else {
@@ -776,6 +783,7 @@ fun SettingsScreen(
                 importExportCard()
                 safBackupCard()
                 appearanceCard()
+                feedbackCard()
             }
         }
     }
