@@ -172,7 +172,11 @@ class BooksViewModelFollowAuthorTest {
 
             viewModel.undoFollowAuthor()
             val afterUndoFollow = withTimeout(5_000L) {
-                viewModel.uiState.first { !it.isAuthorFollowed("Ted Chiang") && !it.canUndoFollow }
+                viewModel.uiState.first {
+                    !it.isAuthorFollowed("Ted Chiang") &&
+                        !it.canUndoFollow &&
+                        it.statusMessage == "Unfollowed Ted Chiang"
+                }
             }
             assertEquals("Unfollowed Ted Chiang", afterUndoFollow.statusMessage)
 
@@ -188,7 +192,11 @@ class BooksViewModelFollowAuthorTest {
 
             viewModel.undoFollowAuthor()
             val afterUndoUnfollow = withTimeout(5_000L) {
-                viewModel.uiState.first { it.isAuthorFollowed("Ted Chiang") && !it.canUndoFollow }
+                viewModel.uiState.first {
+                    it.isAuthorFollowed("Ted Chiang") &&
+                        !it.canUndoFollow &&
+                        it.statusMessage == "Following Ted Chiang again"
+                }
             }
             assertEquals("Following Ted Chiang again", afterUndoUnfollow.statusMessage)
         } finally {
