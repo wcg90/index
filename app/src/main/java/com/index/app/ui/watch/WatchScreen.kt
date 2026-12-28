@@ -86,6 +86,7 @@ import coil.compose.AsyncImage
 import com.index.app.data.local.WatchItemEntity
 import com.index.app.data.preferences.UserSettings
 import com.index.app.data.repository.IndexRepository
+import com.index.app.domain.model.CompletionHistoryHelper
 import com.index.app.domain.model.LibrarySearchMatcher
 import com.index.app.domain.model.MediaType
 import com.index.app.domain.model.StreamingCatalog
@@ -181,6 +182,9 @@ fun WatchScreen(
                 onToggleGoogleTv = { viewModel.toggleGoogleTv(selectedItem) },
                 onIncrementEpisode = { viewModel.incrementEpisode(selectedItem) },
                 onRefreshMetadata = { viewModel.refreshMetadata(selectedItem) },
+                onLogRewatch = { dateMs -> viewModel.logRewatch(selectedItem, dateMs) },
+                onStartRewatch = { viewModel.startRewatch(selectedItem) },
+                onRemoveCompletedDate = { idx -> viewModel.removeCompletedDate(selectedItem, idx) },
             )
             SnackbarHost(
                 hostState = snackbarHostState,
@@ -751,6 +755,9 @@ fun WatchScreen(
                                 onToggleGoogleTv = { viewModel.toggleGoogleTv(selectedItem) },
                                 onIncrementEpisode = { viewModel.incrementEpisode(selectedItem) },
                                 onRefreshMetadata = { viewModel.refreshMetadata(selectedItem) },
+                                onLogRewatch = { dateMs -> viewModel.logRewatch(selectedItem, dateMs) },
+                                onStartRewatch = { viewModel.startRewatch(selectedItem) },
+                                onRemoveCompletedDate = { idx -> viewModel.removeCompletedDate(selectedItem, idx) },
                             )
                         } else {
                             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -805,6 +812,9 @@ private fun WatchGridTile(
             TvProgressHelper.calculateProgress(item.currentSeason, item.currentEpisode, seasonCounts)
         } else null
     }
+    val watchCount = remember(item.completedDatesJson, item.watchedAtEpochMs) {
+        CompletionHistoryHelper.effectiveDates(item.completedDatesJson, item.watchedAtEpochMs).size
+    }
 
     ElevatedCard(
         modifier = Modifier
@@ -834,6 +844,23 @@ private fun WatchGridTile(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(32.dp),
                     )
+                }
+                if (watchCount > 1) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.94f),
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(6.dp),
+                    ) {
+                        Text(
+                            text = "${watchCount}×",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                        )
+                    }
                 }
                 item.personalRating?.let { rating ->
                     Surface(

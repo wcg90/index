@@ -35,6 +35,7 @@ import com.index.app.data.remote.OverDriveClient
 import com.index.app.data.remote.TmdbClient
 import com.index.app.domain.model.BookSearchResult
 import com.index.app.domain.model.BookShelf
+import com.index.app.domain.model.CompletionHistoryHelper
 import com.index.app.domain.model.ConfiguredLibbyLibrary
 import com.index.app.domain.model.LibraryAvailability
 import com.index.app.domain.model.MediaType
@@ -748,12 +749,25 @@ class IndexRepository(
             if (existing != null) {
                 // Preserve existing local notes/reviews when RSS entry has none.
                 val mergedNotes = entry.review?.takeIf { it.isNotBlank() } ?: existing.notes
+                val (mergedDatesJson, mergedLatestWatched) = if (entry.watchedDateEpochMs != null) {
+                    val (json, latest) = CompletionHistoryHelper.mergeDatesByDay(
+                        listOf(
+                            CompletionHistoryHelper.effectiveDates(existing.completedDatesJson, existing.watchedAtEpochMs),
+                            listOf(entry.watchedDateEpochMs),
+                        ),
+                        zoneId = java.time.ZoneOffset.UTC,
+                    )
+                    json to (latest ?: existing.watchedAtEpochMs)
+                } else {
+                    existing.completedDatesJson to existing.watchedAtEpochMs
+                }
                 val merged = existing.copy(
                     shelf = WatchShelf.WATCHED,
                     tmdbId = existing.tmdbId ?: entry.tmdbMovieId,
                     letterboxdGuid = entry.guid,
                     personalRating = entry.rating ?: existing.personalRating,
-                    watchedAtEpochMs = entry.watchedDateEpochMs ?: existing.watchedAtEpochMs,
+                    watchedAtEpochMs = mergedLatestWatched,
+                    completedDatesJson = mergedDatesJson,
                     notes = mergedNotes,
                 )
                 if (merged != existing) {
@@ -766,6 +780,8 @@ class IndexRepository(
                     unchanged++
                 }
             } else {
+                val entryDateMs = entry.watchedDateEpochMs ?: now
+                val entryDatesJson = CompletionHistoryHelper.encodeDates(listOf(entryDateMs))
                 val entity = if (entry.tmdbMovieId != null && tmdbApiKey.isNotBlank()) {
                     buildEnrichedWatchItem(
                         tmdbId = entry.tmdbMovieId,
@@ -779,7 +795,8 @@ class IndexRepository(
                         onGoogleTv = false,
                         personalRating = entry.rating,
                         notes = entry.review,
-                        watchedAtEpochMs = entry.watchedDateEpochMs,
+                        watchedAtEpochMs = entryDateMs,
+                        completedDatesJson = entryDatesJson,
                     ).copy(letterboxdGuid = entry.guid, updatedAtEpochMs = now)
                 } else {
                     WatchItemEntity(
@@ -792,7 +809,8 @@ class IndexRepository(
                         letterboxdGuid = entry.guid,
                         notes = entry.review,
                         addedAtEpochMs = now,
-                        watchedAtEpochMs = entry.watchedDateEpochMs ?: now,
+                        watchedAtEpochMs = entryDateMs,
+                        completedDatesJson = entryDatesJson,
                         updatedAtEpochMs = now,
                     )
                 }
@@ -1088,12 +1106,13 @@ class IndexRepository(
         omdbApiKey: String,
         onProgress: (current: Int, total: Int) -> Unit = { _, _ -> },
     ): ImportSummary {
-        val existingMovies = watchItemDao.getSnapshotByType(MediaType.MOVIE)
+        val existingMovies = watchItemDao.getSnapshotByType(MediaType.MOVIE).toMutableList()
         val existingTmdbIds = existingMovies.mapNotNull { it.tmdbId }.toMutableSet()
         val existingTitleKeys = existingMovies.map { watchKey(MediaType.MOVIE, it.title, it.releaseYear) }.toMutableSet()
 
         val hasTmdbKey = tmdbApiKey.isNotBlank()
         var imported = 0
+        var updatedExisting = 0
         var duplicates = 0
         var unmatched = 0
         var failed = 0
@@ -1101,7 +1120,36 @@ class IndexRepository(
         films.forEachIndexed { index, film ->
             onProgress(index + 1, films.size)
             val preKey = watchKey(MediaType.MOVIE, film.title, film.year)
-            if (preKey in existingTitleKeys) {
+            val filmDates = film.watchedDates.ifEmpty { listOfNotNull(film.watchedDateEpochMs) }
+            val filmDatesJson = CompletionHistoryHelper.encodeDates(filmDates)
+
+            val existingByTitle = existingMovies.firstOrNull {
+                watchKey(MediaType.MOVIE, it.title, it.releaseYear) == preKey
+            }
+            if (existingByTitle != null || preKey in existingTitleKeys) {
+                if (existingByTitle != null && filmDates.isNotEmpty()) {
+                    val existingDates = CompletionHistoryHelper.effectiveDates(
+                        existingByTitle.completedDatesJson,
+                        existingByTitle.watchedAtEpochMs,
+                    )
+                    val (mergedJson, mergedLatest) = CompletionHistoryHelper.mergeDatesByDay(
+                        listOf(existingDates, filmDates),
+                        zoneId = java.time.ZoneOffset.UTC,
+                    )
+                    val mergedCount = CompletionHistoryHelper.decodeDates(mergedJson).size
+                    if (mergedCount > existingDates.size) {
+                        val now = System.currentTimeMillis()
+                        val updated = existingByTitle.copy(
+                            completedDatesJson = mergedJson,
+                            watchedAtEpochMs = mergedLatest ?: existingByTitle.watchedAtEpochMs,
+                            updatedAtEpochMs = now,
+                        )
+                        watchItemDao.update(updated)
+                        val idx = existingMovies.indexOfFirst { it.id == existingByTitle.id }
+                        if (idx >= 0) existingMovies[idx] = updated
+                        updatedExisting++
+                    }
+                }
                 duplicates++
                 return@forEachIndexed
             }
@@ -1121,6 +1169,30 @@ class IndexRepository(
                 }
 
                 if (match != null && match.tmdbId in existingTmdbIds) {
+                    val existingByTmdb = existingMovies.firstOrNull { it.tmdbId == match.tmdbId }
+                    if (existingByTmdb != null && filmDates.isNotEmpty()) {
+                        val existingDates = CompletionHistoryHelper.effectiveDates(
+                            existingByTmdb.completedDatesJson,
+                            existingByTmdb.watchedAtEpochMs,
+                        )
+                        val (mergedJson, mergedLatest) = CompletionHistoryHelper.mergeDatesByDay(
+                            listOf(existingDates, filmDates),
+                            zoneId = java.time.ZoneOffset.UTC,
+                        )
+                        val mergedCount = CompletionHistoryHelper.decodeDates(mergedJson).size
+                        if (mergedCount > existingDates.size) {
+                            val now = System.currentTimeMillis()
+                            val updated = existingByTmdb.copy(
+                                completedDatesJson = mergedJson,
+                                watchedAtEpochMs = mergedLatest ?: existingByTmdb.watchedAtEpochMs,
+                                updatedAtEpochMs = now,
+                            )
+                            watchItemDao.update(updated)
+                            val idx = existingMovies.indexOfFirst { it.id == existingByTmdb.id }
+                            if (idx >= 0) existingMovies[idx] = updated
+                            updatedExisting++
+                        }
+                    }
                     duplicates++
                     return@forEachIndexed
                 }
@@ -1139,6 +1211,7 @@ class IndexRepository(
                         personalRating = film.rating,
                         notes = film.review,
                         watchedAtEpochMs = film.watchedDateEpochMs,
+                        completedDatesJson = filmDatesJson,
                     )
                 } else {
                     WatchItemEntity(
@@ -1149,23 +1222,26 @@ class IndexRepository(
                         personalRating = film.rating,
                         notes = film.review,
                         watchedAtEpochMs = film.watchedDateEpochMs,
+                        completedDatesJson = filmDatesJson,
                     )
                 }
 
                 val now = System.currentTimeMillis()
                 val tombstone = findMatchingWatchTombstone(entity)
-                if (tombstone != null) {
-                    watchItemDao.update(
-                        entity.copy(
-                            id = tombstone.id,
-                            syncId = tombstone.syncId,
-                            updatedAtEpochMs = now,
-                            deletedAtEpochMs = null,
-                        ),
+                val savedEntity = if (tombstone != null) {
+                    val resurrected = entity.copy(
+                        id = tombstone.id,
+                        syncId = tombstone.syncId,
+                        updatedAtEpochMs = now,
+                        deletedAtEpochMs = null,
                     )
+                    watchItemDao.update(resurrected)
+                    resurrected
                 } else {
-                    watchItemDao.insert(entity.copy(updatedAtEpochMs = now, deletedAtEpochMs = null))
+                    val newId = watchItemDao.insert(entity.copy(updatedAtEpochMs = now, deletedAtEpochMs = null))
+                    entity.copy(id = newId, updatedAtEpochMs = now, deletedAtEpochMs = null)
                 }
+                existingMovies.add(savedEntity)
                 entity.tmdbId?.let { existingTmdbIds.add(it) }
                 existingTitleKeys.add(watchKey(MediaType.MOVIE, entity.title, entity.releaseYear))
                 existingTitleKeys.add(preKey)
@@ -1175,7 +1251,7 @@ class IndexRepository(
             }
         }
 
-        if (imported > 0) notifyLocalDataChanged()
+        if (imported > 0 || updatedExisting > 0) notifyLocalDataChanged()
         return ImportSummary(
             sourceName = "Letterboxd",
             totalParsed = films.size,
@@ -1213,6 +1289,7 @@ class IndexRepository(
         personalRating: Double?,
         notes: String?,
         watchedAtEpochMs: Long?,
+        completedDatesJson: String? = null,
     ): WatchItemEntity {
         val now = System.currentTimeMillis()
         val detail = if (tmdbApiKey.isNotBlank()) {
@@ -1257,6 +1334,11 @@ class IndexRepository(
             notes = notes,
             addedAtEpochMs = now,
             watchedAtEpochMs = if (shelf == WatchShelf.WATCHED) (watchedAtEpochMs ?: now) else watchedAtEpochMs,
+            completedDatesJson = completedDatesJson ?: if (shelf == WatchShelf.WATCHED) {
+                CompletionHistoryHelper.encodeDates(listOf(watchedAtEpochMs ?: now))
+            } else {
+                null
+            },
             metadataUpdatedAtEpochMs = if (detail != null) now else null,
             overview = detail?.overview,
             genresJson = detail?.genres?.let { encodeStringList(it) },

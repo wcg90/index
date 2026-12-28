@@ -20,6 +20,7 @@ data class LetterboxdRssEntry(
     val watchedDateEpochMs: Long?,
     val rating: Double?,
     val review: String?,
+    val isRewatch: Boolean = false,
 )
 
 object LetterboxdRssParser {
@@ -67,6 +68,7 @@ object LetterboxdRssParser {
 
             val rawDesc = childText(elem, "description").orEmpty()
             val review = extractReviewFromDescription(rawDesc)
+            val isRewatch = childTextByLocalName(elem, "rewatch")?.equals("Yes", ignoreCase = true) == true
             val resolvedTitle = filmTitle ?: childText(elem, "title")?.substringBefore(" - ")?.trim().orEmpty()
             if (resolvedTitle.isBlank()) continue
 
@@ -79,6 +81,7 @@ object LetterboxdRssParser {
                     watchedDateEpochMs = watchedDateMs,
                     rating = rating,
                     review = review,
+                    isRewatch = isRewatch,
                 ),
             )
         }

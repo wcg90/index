@@ -196,9 +196,9 @@ class IndexDatabaseMigrationTest {
         rawDb.version = 2
         rawDb.close()
 
-        // Open with Room applying MIGRATION_2_3 (Room automatically validates table & index schemas!)
+        // Open with Room applying MIGRATION_2_3 + MIGRATION_3_4 (Room automatically validates table & index schemas!)
         val roomDb = Room.databaseBuilder(context, IndexDatabase::class.java, name)
-            .addMigrations(IndexDatabase.MIGRATION_1_2, IndexDatabase.MIGRATION_2_3)
+            .addMigrations(IndexDatabase.MIGRATION_1_2, IndexDatabase.MIGRATION_2_3, IndexDatabase.MIGRATION_3_4)
             .openHelperFactory(FrameworkSQLiteOpenHelperFactory())
             .allowMainThreadQueries()
             .build()
@@ -212,15 +212,18 @@ class IndexDatabaseMigrationTest {
 
         val dune = books.first { it.title == "Dune" }
         assertEquals(5000L, dune.updatedAtEpochMs)
+        assertEquals("[5000]", dune.completedDatesJson)
         assertNull(dune.deletedAtEpochMs)
 
         val piranesi = books.first { it.title == "Piranesi" }
         assertEquals(2000L, piranesi.updatedAtEpochMs)
+        assertNull(piranesi.completedDatesJson)
         assertNull(piranesi.deletedAtEpochMs)
 
         val watchItems = roomDb.watchItemDao().getAllSnapshot()
         assertEquals(1, watchItems.size)
         assertEquals(7000L, watchItems.first().updatedAtEpochMs)
+        assertEquals("[7000]", watchItems.first().completedDatesJson)
         assertTrue(watchItems.first().syncId.isNotBlank())
 
         val authors = roomDb.followedAuthorDao().getAllSnapshot()

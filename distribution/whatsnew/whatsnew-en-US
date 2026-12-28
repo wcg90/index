@@ -1,3 +1,4 @@
-- Adds a Feedback & Support section in Settings to report bugs or request features via GitHub Issues or email.
-- Captures sanitized local crash logs (stack traces only—never personal data or exception messages) with an optional preview before sharing.
-- Adds one-tap Copy Diagnostics and GNU GPLv3 open-source licensing.
+- Track rewatches and rereads across Books, Movies, and TV with completion counts, full date history, and quick Start Rewatch/Reread actions.
+- Rewatches and rereads now count toward yearly goals with repeat breakdowns on Home.
+- Added a Recent Activity card on Home with a full monthly Activity Timeline and Repeats Only filter.
+- Added Most Read / Most Watched sorting, repeat badges on cards, Ask Gemini repeat hints, and Letterboxd diary rewatch import/export.

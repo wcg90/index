@@ -34,15 +34,19 @@ import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -53,6 +57,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,6 +78,7 @@ import com.index.app.data.remote.LibbyLinks
 import com.index.app.data.remote.OverDriveClient
 import com.index.app.data.repository.IndexRepository
 import com.index.app.domain.model.BookShelf
+import com.index.app.domain.model.CompletionHistoryHelper
 import com.index.app.domain.model.ConfiguredLibbyLibrary
 import com.index.app.ui.watch.openExternalUrl
 import java.time.Instant
@@ -80,7 +86,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun BookDetailView(
     book: BookEntity,
@@ -99,10 +105,18 @@ fun BookDetailView(
     authorBookCount: Int = 0,
     onToggleFollowAuthor: (String) -> Unit = {},
     onFilterByAuthor: (String) -> Unit = {},
+    onLogReread: (Long) -> Unit = {},
+    onStartReread: () -> Unit = {},
+    onRemoveCompletedDate: (Int) -> Unit = {},
 ) {
     val context = LocalContext.current
     var showDeleteConfirm by remember(book.id) { mutableStateOf(false) }
     var expandSynopsis by remember(book.id) { mutableStateOf(false) }
+    var showLogRereadPicker by remember(book.id) { mutableStateOf(false) }
+
+    val completedDates = remember(book.completedDatesJson, book.finishedAtEpochMs) {
+        CompletionHistoryHelper.effectiveDates(book.completedDatesJson, book.finishedAtEpochMs)
+    }
 
     val genres = remember(book.genresJson) { IndexRepository.decodeStringList(book.genresJson) }
     val tags = remember(book.tagsJson) { IndexRepository.decodeStringList(book.tagsJson) }
@@ -362,6 +376,20 @@ fun BookDetailView(
                             accent = false,
                         )
                     }
+                    if (completedDates.size > 1) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(8.dp),
+                        ) {
+                            Text(
+                                text = "Read ${completedDates.size}×",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -446,11 +474,25 @@ fun BookDetailView(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { onUpdatePage(curPage + 25) }) {
-                        Text("+25 pages")
-                    }
-                    if (book.shelf != BookShelf.FINISHED) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (book.shelf == BookShelf.FINISHED) {
+                        Button(onClick = { showLogRereadPicker = true }) {
+                            Icon(Icons.Filled.Repeat, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (completedDates.isEmpty()) "Log Finish Date" else "Log Reread")
+                        }
+                        OutlinedButton(onClick = onStartReread) {
+                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Start Reread")
+                        }
+                    } else {
+                        OutlinedButton(onClick = { onUpdatePage(curPage + 25) }) {
+                            Text("+25 pages")
+                        }
                         Button(onClick = { onQuickMoveShelf(BookShelf.FINISHED) }) {
                             Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
@@ -557,12 +599,84 @@ fun BookDetailView(
         // Dates & Notes
         ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Dates & Notes", style = MaterialTheme.typography.titleSmall)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Dates & Notes", style = MaterialTheme.typography.titleSmall)
+                    if (book.shelf == BookShelf.FINISHED || completedDates.isNotEmpty()) {
+                        TextButton(
+                            onClick = { showLogRereadPicker = true },
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        ) {
+                            Text(if (completedDates.isEmpty()) "+ Add Date" else "+ Log Reread")
+                        }
+                    }
+                }
                 Text(
-                    text = "Started: ${formatEpochDate(book.startedAtEpochMs) ?: "Not set"}  ·  Finished: ${formatEpochDate(book.finishedAtEpochMs) ?: "Not set"}",
+                    text = "Started: ${formatFriendlyEpochDate(book.startedAtEpochMs) ?: "Not set"}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (completedDates.isEmpty()) {
+                    Text(
+                        text = "Finished: Not set",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        completedDates.withIndex().reversed().forEach { (idx, dateMs) ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = formatFriendlyEpochDate(dateMs) ?: formatEpochDate(dateMs).orEmpty(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    if (idx > 0) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                                            shape = RoundedCornerShape(6.dp),
+                                        ) {
+                                            Text(
+                                                text = "Reread",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    } else if (completedDates.size > 1) {
+                                        Text(
+                                            text = "1st read",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { onRemoveCompletedDate(idx) },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Remove date",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 if (!book.hardcoverSlug.isNullOrBlank()) {
                     AssistChip(
                         onClick = { openExternalUrl(context, "https://hardcover.app/books/${book.hardcoverSlug}") },
@@ -588,6 +702,30 @@ fun BookDetailView(
         }
 
         Spacer(Modifier.height(16.dp))
+    }
+
+    if (showLogRereadPicker) {
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = toUtcPickerMillis(System.currentTimeMillis()),
+        )
+        DatePickerDialog(
+            onDismissRequest = { showLogRereadPicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val selectedMs = fromUtcPickerMillis(pickerState.selectedDateMillis)
+                            ?: System.currentTimeMillis()
+                        showLogRereadPicker = false
+                        onLogReread(selectedMs)
+                    },
+                ) { Text("Log") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogRereadPicker = false }) { Text("Cancel") }
+            },
+        ) {
+            DatePicker(state = pickerState)
+        }
     }
 
     if (showDeleteConfirm) {
@@ -635,6 +773,13 @@ internal fun formatEpochDate(epochMs: Long?): String? {
     if (epochMs == null || epochMs <= 0L) return null
     return runCatching {
         Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("yyyy-MM-dd"))
+    }.getOrNull()
+}
+
+internal fun formatFriendlyEpochDate(epochMs: Long?): String? {
+    if (epochMs == null || epochMs <= 0L) return null
+    return runCatching {
+        Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MMM d, yyyy"))
     }.getOrNull()
 }
 

@@ -14,11 +14,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -29,20 +31,27 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Radar
+import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,8 +72,15 @@ import coil.compose.AsyncImage
 import com.index.app.data.local.BookEntity
 import com.index.app.data.local.WatchItemEntity
 import com.index.app.data.repository.IndexRepository
+import com.index.app.domain.model.ActivityEntry
+import com.index.app.domain.model.ActivityKind
 import com.index.app.domain.model.MediaType
 import com.index.app.domain.model.TvProgressHelper
+import com.index.app.ui.books.formatFriendlyEpochDate
+import java.time.Instant
+import java.time.YearMonth
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -80,6 +96,7 @@ fun HomeScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var showGoalsDialog by rememberSaveable { mutableStateOf(false) }
+    var showActivitySheet by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(state.statusMessage) {
         state.statusMessage?.let { msg ->
@@ -244,6 +261,22 @@ fun HomeScreen(
                     }
                 }
             }
+
+            if (state.recentActivity.isNotEmpty()) {
+                item(key = "recent_activity") {
+                    RecentActivityCard(
+                        entries = state.recentActivity,
+                        onViewAll = { showActivitySheet = true },
+                        onOpenEntry = { entry ->
+                            when (entry.kind) {
+                                ActivityKind.BOOK -> onOpenBook(entry.itemId)
+                                ActivityKind.MOVIE -> onOpenWatch(MediaType.MOVIE, entry.itemId)
+                                ActivityKind.TV -> onOpenWatch(MediaType.TV, entry.itemId)
+                            }
+                        },
+                    )
+                }
+            }
         }
 
         SnackbarHost(
@@ -261,6 +294,21 @@ fun HomeScreen(
             onSave = { b, m, t ->
                 viewModel.saveYearlyGoals(b, m, t)
                 showGoalsDialog = false
+            },
+        )
+    }
+
+    if (showActivitySheet) {
+        ActivityTimelineSheet(
+            entries = state.allActivity,
+            onDismiss = { showActivitySheet = false },
+            onOpenEntry = { entry ->
+                showActivitySheet = false
+                when (entry.kind) {
+                    ActivityKind.BOOK -> onOpenBook(entry.itemId)
+                    ActivityKind.MOVIE -> onOpenWatch(MediaType.MOVIE, entry.itemId)
+                    ActivityKind.TV -> onOpenWatch(MediaType.TV, entry.itemId)
+                }
             },
         )
     }
@@ -422,9 +470,26 @@ private fun GoalsAndInsightsCard(
                 )
             }
 
-            GoalRow("Books Finished", stats.booksFinishedThisYear, state.yearlyBookGoal)
-            GoalRow("Movies Watched", stats.moviesWatchedThisYear, state.yearlyMovieGoal)
-            GoalRow("TV Watched", stats.tvWatchedThisYear, state.yearlyTvGoal)
+            GoalRow(
+                label = "Books Finished",
+                completed = stats.booksFinishedThisYear,
+                goal = state.yearlyBookGoal,
+                repeatCount = stats.bookRereadsThisYear,
+                repeatSingular = "reread",
+                repeatPlural = "rereads",
+            )
+            GoalRow(
+                label = "Movies Watched",
+                completed = stats.moviesWatchedThisYear,
+                goal = state.yearlyMovieGoal,
+                repeatCount = stats.movieRewatchesThisYear,
+            )
+            GoalRow(
+                label = "TV Watched",
+                completed = stats.tvWatchedThisYear,
+                goal = state.yearlyTvGoal,
+                repeatCount = stats.tvRewatchesThisYear,
+            )
 
             if (stats.ratedCount > 0) {
                 Text(
@@ -520,7 +585,15 @@ private fun GoalRow(
     label: String,
     completed: Int,
     goal: Int,
+    repeatCount: Int = 0,
+    repeatSingular: String = "rewatch",
+    repeatPlural: String = "rewatches",
 ) {
+    val repeatSuffix = if (repeatCount > 0) {
+        " · incl. $repeatCount ${if (repeatCount == 1) repeatSingular else repeatPlural}"
+    } else {
+        ""
+    }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -528,7 +601,7 @@ private fun GoalRow(
         ) {
             Text(label, style = MaterialTheme.typography.bodySmall)
             Text(
-                text = if (goal > 0) "$completed / $goal" else "$completed this year",
+                text = (if (goal > 0) "$completed / $goal" else "$completed this year") + repeatSuffix,
                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                 color = MaterialTheme.colorScheme.primary,
             )
@@ -691,4 +764,220 @@ private fun EditGoalsDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         },
     )
+}
+
+@Composable
+private fun RecentActivityCard(
+    entries: List<ActivityEntry>,
+    onViewAll: () -> Unit,
+    onOpenEntry: (ActivityEntry) -> Unit,
+) {
+    ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Repeat, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Recent Activity", style = MaterialTheme.typography.titleMedium)
+                }
+                TextButton(onClick = onViewAll) { Text("View all") }
+            }
+            entries.forEach { entry ->
+                ActivityEntryRow(entry = entry, onClick = { onOpenEntry(entry) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActivityEntryRow(
+    entry: ActivityEntry,
+    onClick: () -> Unit,
+) {
+    val fallbackIcon = when (entry.kind) {
+        ActivityKind.BOOK -> Icons.Filled.Book
+        ActivityKind.MOVIE -> Icons.Filled.Movie
+        ActivityKind.TV -> Icons.Filled.LiveTv
+    }
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            MiniArt(
+                imageUrl = entry.artUrl,
+                contentDescription = entry.title,
+                fallbackIcon = fallbackIcon,
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = entry.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val dateLabel = formatFriendlyEpochDate(entry.completedAtEpochMs).orEmpty()
+                val detail = listOfNotNull(
+                    dateLabel.takeIf { it.isNotEmpty() },
+                    entry.subtitle.takeIf { it.isNotBlank() },
+                ).joinToString(" · ")
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (entry.isRepeat) {
+                Surface(
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    shape = RoundedCornerShape(8.dp),
+                ) {
+                    Text(
+                        text = "${entry.repeatLabel} ${entry.occurrenceIndex + 1}×",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ActivityTimelineSheet(
+    entries: List<ActivityEntry>,
+    onDismiss: () -> Unit,
+    onOpenEntry: (ActivityEntry) -> Unit,
+) {
+    val sheetState = rememberBottomSheetState(
+        SheetValue.Hidden,
+        setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
+    var selectedKind by remember { mutableStateOf<ActivityKind?>(null) }
+    var repeatsOnly by remember { mutableStateOf(false) }
+
+    val filtered = remember(entries, selectedKind, repeatsOnly) {
+        entries.filter { entry ->
+            val kindOk = selectedKind == null || entry.kind == selectedKind
+            val repeatOk = !repeatsOnly || entry.isRepeat
+            kindOk && repeatOk
+        }
+    }
+    val zoneId = remember { ZoneId.systemDefault() }
+    val monthFormatter = remember { DateTimeFormatter.ofPattern("MMMM yyyy") }
+    val grouped = remember(filtered, zoneId) {
+        filtered.groupBy { entry ->
+            Instant.ofEpochMilli(entry.completedAtEpochMs).atZone(zoneId).let { YearMonth.from(it) }
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        sheetMaxWidth = 640.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Activity Timeline", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    text = "${filtered.size} logged",
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(
+                    selected = selectedKind == null,
+                    onClick = { selectedKind = null },
+                    label = { Text("All") },
+                )
+                ActivityKind.entries.forEach { kind ->
+                    FilterChip(
+                        selected = selectedKind == kind,
+                        onClick = { selectedKind = if (selectedKind == kind) null else kind },
+                        label = {
+                            Text(
+                                when (kind) {
+                                    ActivityKind.BOOK -> "Books"
+                                    ActivityKind.MOVIE -> "Movies"
+                                    ActivityKind.TV -> "TV"
+                                },
+                            )
+                        },
+                    )
+                }
+                FilterChip(
+                    selected = repeatsOnly,
+                    onClick = { repeatsOnly = !repeatsOnly },
+                    label = { Text("Repeats Only") },
+                )
+            }
+
+            if (filtered.isEmpty()) {
+                Text(
+                    text = "No matching activity logged yet.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 24.dp),
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 480.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 12.dp),
+                ) {
+                    grouped.forEach { (yearMonth, monthEntries) ->
+                        item(key = "month_$yearMonth") {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "${yearMonth.format(monthFormatter)} (${monthEntries.size})",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(top = 6.dp),
+                                )
+                                HorizontalDivider()
+                            }
+                        }
+                        items(monthEntries, key = { it.key }) { entry ->
+                            ActivityEntryRow(entry = entry, onClick = { onOpenEntry(entry) })
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

@@ -55,4 +55,5 @@ data class WatchItemEntity(
     val syncId: String = UUID.randomUUID().toString(),
     val updatedAtEpochMs: Long = addedAtEpochMs,
     val deletedAtEpochMs: Long? = null,
+    val completedDatesJson: String? = null,
 )

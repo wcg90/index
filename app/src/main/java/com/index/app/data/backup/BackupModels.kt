@@ -72,6 +72,7 @@ data class BackupBook(
     @SerialName("metadata_updated_at_epoch_ms") val metadataUpdatedAtEpochMs: Long? = null,
     @SerialName("sync_id") val syncId: String? = null,
     @SerialName("updated_at_epoch_ms") val updatedAtEpochMs: Long? = null,
+    @SerialName("completed_dates_json") val completedDatesJson: String? = null,
 )
 
 @Serializable
@@ -109,6 +110,7 @@ data class BackupWatchItem(
     @SerialName("tags_json") val tagsJson: String? = null,
     @SerialName("sync_id") val syncId: String? = null,
     @SerialName("updated_at_epoch_ms") val updatedAtEpochMs: Long? = null,
+    @SerialName("completed_dates_json") val completedDatesJson: String? = null,
 )
 
 @Serializable
@@ -186,6 +188,7 @@ fun BookEntity.toBackupBook(): BackupBook = BackupBook(
     metadataUpdatedAtEpochMs = metadataUpdatedAtEpochMs,
     syncId = syncId,
     updatedAtEpochMs = updatedAtEpochMs,
+    completedDatesJson = completedDatesJson,
 )
 
 fun BackupBook.toEntityOrNull(): BookEntity? {
@@ -228,6 +231,7 @@ fun BackupBook.toEntityOrNull(): BookEntity? {
         syncId = syncId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
         updatedAtEpochMs = updatedAtEpochMs?.takeIf { it > 0L } ?: addedAt,
         deletedAtEpochMs = null,
+        completedDatesJson = completedDatesJson,
     )
 }
 
@@ -265,6 +269,7 @@ fun WatchItemEntity.toBackupWatchItem(): BackupWatchItem = BackupWatchItem(
     tagsJson = tagsJson,
     syncId = syncId,
     updatedAtEpochMs = updatedAtEpochMs,
+    completedDatesJson = completedDatesJson,
 )
 
 fun BackupWatchItem.toEntityOrNull(): WatchItemEntity? {
@@ -307,6 +312,7 @@ fun BackupWatchItem.toEntityOrNull(): WatchItemEntity? {
         syncId = syncId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
         updatedAtEpochMs = updatedAtEpochMs?.takeIf { it > 0L } ?: addedAt,
         deletedAtEpochMs = null,
+        completedDatesJson = completedDatesJson,
     )
 }
 

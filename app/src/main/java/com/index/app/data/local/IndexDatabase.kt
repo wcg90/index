@@ -16,7 +16,7 @@ import java.util.UUID
         FollowedAuthorEntity::class,
         RadarAlertEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 @TypeConverters(IndexTypeConverters::class)
@@ -118,12 +118,21 @@ abstract class IndexDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE books ADD COLUMN completedDatesJson TEXT")
+                db.execSQL("ALTER TABLE watch_items ADD COLUMN completedDatesJson TEXT")
+                db.execSQL("UPDATE books SET completedDatesJson = '[' || finishedAtEpochMs || ']' WHERE finishedAtEpochMs IS NOT NULL AND finishedAtEpochMs > 0")
+                db.execSQL("UPDATE watch_items SET completedDatesJson = '[' || watchedAtEpochMs || ']' WHERE watchedAtEpochMs IS NOT NULL AND watchedAtEpochMs > 0")
+            }
+        }
+
         fun build(context: Context): IndexDatabase = Room.databaseBuilder(
             context.applicationContext,
             IndexDatabase::class.java,
             DB_NAME,
         )
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
             .build()
     }
 }

@@ -72,6 +72,7 @@ import com.index.app.data.remote.OverDriveClient
 import com.index.app.data.repository.IndexRepository
 import com.index.app.domain.model.BookFormat
 import com.index.app.domain.model.BookShelf
+import com.index.app.domain.model.CompletionHistoryHelper
 import com.index.app.domain.model.ConfiguredLibbyLibrary
 import com.index.app.domain.model.LibraryAvailability
 import com.index.app.ui.watch.openExternalUrl
@@ -605,6 +606,15 @@ fun BookDetailSheet(
                 Button(
                     onClick = {
                         val ratingVal = ((sliderState.value * 2f).roundToInt() / 2.0).takeIf { it > 0.0 }
+                        val (updatedDatesJson, updatedFinishedAt) = if (finishedAtEpochMs != book.finishedAtEpochMs) {
+                            CompletionHistoryHelper.updateLatestDate(
+                                existingJson = book.completedDatesJson,
+                                existingPrimaryDate = book.finishedAtEpochMs,
+                                newLatestDateEpochMs = finishedAtEpochMs,
+                            )
+                        } else {
+                            book.completedDatesJson to finishedAtEpochMs
+                        }
                         onSave(
                             book.copy(
                                 title = title.trim(),
@@ -618,7 +628,8 @@ fun BookDetailSheet(
                                 preferredFormat = format,
                                 personalRating = ratingVal,
                                 startedAtEpochMs = startedAtEpochMs,
-                                finishedAtEpochMs = finishedAtEpochMs,
+                                finishedAtEpochMs = updatedFinishedAt,
+                                completedDatesJson = updatedDatesJson,
                                 synopsis = synopsis.trim().takeIf { it.isNotEmpty() },
                                 tagsJson = IndexRepository.encodeStringList(tagsText.split(',')),
                                 notes = notes.trim().takeIf { it.isNotEmpty() },

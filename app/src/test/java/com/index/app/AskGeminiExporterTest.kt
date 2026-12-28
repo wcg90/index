@@ -4,6 +4,7 @@ import com.index.app.data.local.BookEntity
 import com.index.app.data.local.WatchItemEntity
 import com.index.app.data.repository.IndexRepository
 import com.index.app.domain.model.BookShelf
+import com.index.app.domain.model.CompletionHistoryHelper
 import com.index.app.domain.model.MediaType
 import com.index.app.domain.model.StreamingProvider
 import com.index.app.domain.model.WatchShelf
@@ -92,5 +93,61 @@ class AskGeminiExporterTest {
         )
         assertTrue(quickWatch.contains("Arrival"))
         assertFalse(quickWatch.contains("Long Epic"))
+    }
+
+    @Test
+    fun includesRepeatCountsForRewatchedAndRereadItems() {
+        val repeatBooks = listOf(
+            BookEntity(
+                title = "Dune",
+                author = "Frank Herbert",
+                shelf = BookShelf.FINISHED,
+                personalRating = 5.0,
+                completedDatesJson = CompletionHistoryHelper.encodeDates(listOf(1000L, 2000L, 3000L)),
+            ),
+            BookEntity(
+                title = "Once Read",
+                author = "Author",
+                shelf = BookShelf.FINISHED,
+                personalRating = 4.0,
+                completedDatesJson = CompletionHistoryHelper.encodeDates(listOf(4000L)),
+            ),
+        )
+        val repeatWatch = listOf(
+            WatchItemEntity(
+                mediaType = MediaType.MOVIE,
+                title = "Heat",
+                releaseYear = 1995,
+                shelf = WatchShelf.WATCHED,
+                personalRating = 5.0,
+                completedDatesJson = CompletionHistoryHelper.encodeDates(listOf(1000L, 2000L)),
+            ),
+            WatchItemEntity(
+                mediaType = MediaType.TV,
+                title = "Severance",
+                shelf = WatchShelf.WATCHED,
+                personalRating = 5.0,
+                completedDatesJson = CompletionHistoryHelper.encodeDates(listOf(1000L, 2000L)),
+            ),
+            WatchItemEntity(
+                mediaType = MediaType.MOVIE,
+                title = "Once Seen",
+                releaseYear = 2024,
+                shelf = WatchShelf.WATCHED,
+                personalRating = 4.0,
+                completedDatesJson = CompletionHistoryHelper.encodeDates(listOf(3000L)),
+            ),
+        )
+
+        val prompt = AskGeminiExporter.buildPrompt(
+            books = repeatBooks,
+            watchItems = repeatWatch,
+            preset = GeminiPromptPreset.ALL_AROUND,
+        )
+        assertTrue(prompt.contains("[read 3×]"))
+        assertTrue(prompt.contains("Heat (1995) — 5/5 [watched 2×]"))
+        assertTrue(prompt.contains("Severance — 5/5 [watched 2×]"))
+        assertFalse(prompt.contains("Once Read — 4/5 [read"))
+        assertFalse(prompt.contains("Once Seen (2024) — 4/5 [watched"))
     }
 }

@@ -6,6 +6,7 @@ import com.index.app.data.local.BookEntity
 import com.index.app.data.local.WatchItemEntity
 import com.index.app.data.repository.IndexRepository
 import com.index.app.domain.model.BookShelf
+import com.index.app.domain.model.CompletionHistoryHelper
 import com.index.app.domain.model.MediaType
 import com.index.app.domain.model.StreamingCatalog
 import com.index.app.domain.model.WatchShelf
@@ -97,7 +98,8 @@ object AskGeminiExporter {
                     val rating = b.personalRating?.let { " — ${formatStar(it)}/5" } ?: ""
                     val author = if (b.author.isNotBlank()) " by ${b.author}" else ""
                     val genres = genreHint(b.genresJson)
-                    appendLine("- ${b.title}$author$rating$genres")
+                    val repeats = repeatHint(b.completedDatesJson, b.finishedAtEpochMs, "read")
+                    appendLine("- ${b.title}$author$rating$genres$repeats")
                 }
                 appendLine()
             }
@@ -129,7 +131,8 @@ object AskGeminiExporter {
                     val year = m.releaseYear?.let { " ($it)" } ?: ""
                     val runtime = m.runtimeMinutes?.let { " ${it}m" } ?: ""
                     val rating = m.personalRating?.let { " — ${formatStar(it)}/5" } ?: ""
-                    appendLine("- ${m.title}$year$runtime$rating${genreHint(m.genresJson)}")
+                    val repeats = repeatHint(m.completedDatesJson, m.watchedAtEpochMs, "watched")
+                    appendLine("- ${m.title}$year$runtime$rating${genreHint(m.genresJson)}$repeats")
                 }
                 appendLine()
             }
@@ -180,7 +183,8 @@ object AskGeminiExporter {
                 appendLine("## Watched TV Shows")
                 watchedTv.forEach { t ->
                     val rating = t.personalRating?.let { " — ${formatStar(it)}/5" } ?: ""
-                    appendLine("- ${t.title}$rating${genreHint(t.genresJson)}")
+                    val repeats = repeatHint(t.completedDatesJson, t.watchedAtEpochMs, "watched")
+                    appendLine("- ${t.title}$rating${genreHint(t.genresJson)}$repeats")
                 }
                 appendLine()
             }
@@ -234,6 +238,15 @@ object AskGeminiExporter {
     private fun genreHint(genresJson: String?): String {
         val list = IndexRepository.decodeStringList(genresJson).take(2)
         return if (list.isEmpty()) "" else " (${list.joinToString(", ")})"
+    }
+
+    private fun repeatHint(
+        completedDatesJson: String?,
+        primaryDateEpochMs: Long?,
+        verb: String,
+    ): String {
+        val count = CompletionHistoryHelper.effectiveDates(completedDatesJson, primaryDateEpochMs).size
+        return if (count > 1) " [$verb ${count}×]" else ""
     }
 
     private fun formatStar(value: Double): String =

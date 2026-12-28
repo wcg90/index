@@ -68,6 +68,8 @@ class CloudSyncMergeEngineTest {
         rating: Double? = null,
         overview: String? = null,
         metadataUpdatedAt: Long? = null,
+        watchedAt: Long? = null,
+        completedDatesJson: String? = null,
     ) = SyncWatchItem(
         syncId = syncId,
         updatedAtEpochMs = updatedAt,
@@ -81,6 +83,8 @@ class CloudSyncMergeEngineTest {
         personalRating = rating,
         overview = overview,
         metadataUpdatedAtEpochMs = metadataUpdatedAt,
+        watchedAtEpochMs = watchedAt,
+        completedDatesJson = completedDatesJson,
     )
 
     @Test
@@ -377,5 +381,49 @@ class CloudSyncMergeEngineTest {
         )
         assertFalse(result.localChanged)
         assertFalse(result.remoteChanged)
+    }
+
+    @Test
+    fun canonicalDedupeMergesCompletionDatesAcrossDevices() {
+        val d1 = java.time.LocalDate.of(2024, 3, 1).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+        val d2 = java.time.LocalDate.of(2025, 8, 10).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+
+        val result = CloudSyncMergeEngine.merge(
+            local = CloudSyncSnapshot(
+                watchItems = listOf(
+                    watch(
+                        syncId = "phone-arrival",
+                        title = "Arrival",
+                        year = 2016,
+                        tmdbId = 329865,
+                        updatedAt = 5000L,
+                        shelf = WatchShelf.WATCHED.name,
+                        watchedAt = d1,
+                        completedDatesJson = "[$d1]",
+                    ),
+                ),
+            ),
+            remote = CloudSyncSnapshot(
+                watchItems = listOf(
+                    watch(
+                        syncId = "gb-arrival",
+                        title = "Arrival",
+                        year = 2016,
+                        tmdbId = 329865,
+                        updatedAt = 3000L,
+                        shelf = WatchShelf.WATCHED.name,
+                        watchedAt = d2,
+                        completedDatesJson = "[$d2]",
+                    ),
+                ),
+            ),
+            syncApiKeys = false,
+            nowEpochMs = now,
+        )
+
+        val merged = result.mergedLocalSnapshot.watchItems.single()
+        assertEquals("gb-arrival", merged.syncId)
+        assertEquals(d2, merged.watchedAtEpochMs)
+        assertEquals("[$d1,$d2]", merged.completedDatesJson)
     }
 }

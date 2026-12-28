@@ -9,7 +9,9 @@ import com.index.app.data.local.RadarAlertEntity
 import com.index.app.data.local.WatchItemEntity
 import com.index.app.data.preferences.SettingsRepository
 import com.index.app.data.repository.IndexRepository
+import com.index.app.domain.model.ActivityEntry
 import com.index.app.domain.model.BookShelf
+import com.index.app.domain.model.CompletionHistoryHelper
 import com.index.app.domain.model.HomeStats
 import com.index.app.domain.model.HomeStatsCalculator
 import com.index.app.domain.model.TvProgressHelper
@@ -45,6 +47,8 @@ data class HomeUiState(
     val yearlyBookGoal: Int = 0,
     val yearlyMovieGoal: Int = 0,
     val yearlyTvGoal: Int = 0,
+    val recentActivity: List<ActivityEntry> = emptyList(),
+    val allActivity: List<ActivityEntry> = emptyList(),
     val statusMessage: String? = null,
 )
 
@@ -63,6 +67,7 @@ class HomeViewModel(
         statusMessage,
     ) { books, watchItems, alerts, settings, msg ->
         val stats = HomeStatsCalculator.calculate(books, watchItems)
+        val activity = HomeStatsCalculator.buildActivityTimeline(books, watchItems)
         HomeUiState(
             currentlyReadingBooks = books.filter { it.shelf == BookShelf.READING },
             currentlyWatchingItems = watchItems.filter { it.shelf == WatchShelf.WATCHING },
@@ -74,6 +79,8 @@ class HomeViewModel(
             yearlyBookGoal = settings.yearlyBookGoal,
             yearlyMovieGoal = settings.yearlyMovieGoal,
             yearlyTvGoal = settings.yearlyTvGoal,
+            recentActivity = activity.take(5),
+            allActivity = activity,
             statusMessage = msg,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HomeUiState())
@@ -88,12 +95,18 @@ class HomeViewModel(
             }
             val now = System.currentTimeMillis()
             val finished = book.pageCount != null && book.pageCount > 0 && clamped >= book.pageCount
+            val (datesJson, latestFinished) = if (finished && book.shelf != BookShelf.FINISHED) {
+                CompletionHistoryHelper.recordCompletionIfNewDay(book.completedDatesJson, book.finishedAtEpochMs, now)
+            } else {
+                book.completedDatesJson to (if (finished) book.finishedAtEpochMs ?: now else book.finishedAtEpochMs)
+            }
             repository.saveBook(
                 book.copy(
                     currentPage = clamped,
                     shelf = if (finished) BookShelf.FINISHED else BookShelf.READING,
                     startedAtEpochMs = book.startedAtEpochMs ?: now,
-                    finishedAtEpochMs = if (finished) book.finishedAtEpochMs ?: now else book.finishedAtEpochMs,
+                    finishedAtEpochMs = latestFinished,
+                    completedDatesJson = datesJson,
                 ),
             )
             statusMessage.value = if (finished) {
@@ -107,12 +120,18 @@ class HomeViewModel(
     fun markBookFinished(book: BookEntity) {
         viewModelScope.launch {
             val now = System.currentTimeMillis()
+            val (datesJson, latestFinished) = if (book.shelf != BookShelf.FINISHED) {
+                CompletionHistoryHelper.recordCompletionIfNewDay(book.completedDatesJson, book.finishedAtEpochMs, now)
+            } else {
+                book.completedDatesJson to (book.finishedAtEpochMs ?: now)
+            }
             repository.saveBook(
                 book.copy(
                     shelf = BookShelf.FINISHED,
                     currentPage = book.pageCount ?: book.currentPage,
                     startedAtEpochMs = book.startedAtEpochMs ?: now,
-                    finishedAtEpochMs = book.finishedAtEpochMs ?: now,
+                    finishedAtEpochMs = latestFinished,
+                    completedDatesJson = datesJson,
                 ),
             )
             statusMessage.value = "Finished ${book.title}!"
@@ -159,10 +178,16 @@ class HomeViewModel(
     fun markWatchWatched(item: WatchItemEntity) {
         viewModelScope.launch {
             val now = System.currentTimeMillis()
+            val (datesJson, latestWatched) = if (item.shelf != WatchShelf.WATCHED) {
+                CompletionHistoryHelper.recordCompletionIfNewDay(item.completedDatesJson, item.watchedAtEpochMs, now)
+            } else {
+                item.completedDatesJson to (item.watchedAtEpochMs ?: now)
+            }
             repository.saveWatchItem(
                 item.copy(
                     shelf = WatchShelf.WATCHED,
-                    watchedAtEpochMs = item.watchedAtEpochMs ?: now,
+                    watchedAtEpochMs = latestWatched,
+                    completedDatesJson = datesJson,
                 ),
             )
             statusMessage.value = "Marked ${item.title} as Watched"

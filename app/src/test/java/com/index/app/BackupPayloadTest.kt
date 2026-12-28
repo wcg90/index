@@ -322,12 +322,14 @@ class BackupPayloadTest {
             author = "Ted Chiang",
             syncId = "sync-book-123",
             updatedAtEpochMs = 1_720_000_000_000L,
+            completedDatesJson = "[1700000000000,1720000000000]",
         )
         val movie = WatchItemEntity(
             mediaType = MediaType.MOVIE,
             title = "Arrival",
             syncId = "sync-movie-456",
             updatedAtEpochMs = 1_720_000_100_000L,
+            completedDatesJson = "[1700000100000,1720000100000]",
         )
         val author = FollowedAuthorEntity(
             name = "Ted Chiang",
@@ -352,8 +354,10 @@ class BackupPayloadTest {
 
         assertEquals("sync-book-123", restoredBook.syncId)
         assertEquals(1_720_000_000_000L, restoredBook.updatedAtEpochMs)
+        assertEquals("[1700000000000,1720000000000]", restoredBook.completedDatesJson)
         assertEquals("sync-movie-456", restoredMovie.syncId)
         assertEquals(1_720_000_100_000L, restoredMovie.updatedAtEpochMs)
+        assertEquals("[1700000100000,1720000100000]", restoredMovie.completedDatesJson)
         assertEquals("sync-author-789", restoredAuthor.syncId)
         assertEquals(1_720_000_200_000L, restoredAuthor.updatedAtEpochMs)
     }

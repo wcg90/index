@@ -13,6 +13,7 @@ import com.index.app.data.repository.IndexRepository
 import com.index.app.domain.model.BookFormat
 import com.index.app.domain.model.BookSearchResult
 import com.index.app.domain.model.BookShelf
+import com.index.app.domain.model.CompletionHistoryHelper
 import com.index.app.domain.model.ConfiguredLibbyLibrary
 import com.index.app.domain.model.LibrarySearchMatcher
 import kotlinx.coroutines.Job
@@ -34,6 +35,7 @@ enum class BookSort(val displayName: String) {
     COMMUNITY_RATING("Community"),
     SERIES("Series"),
     FINISHED_DATE("Finished"),
+    MOST_READ("Most Read"),
 }
 
 data class BooksUiState(
@@ -206,6 +208,16 @@ class BooksViewModel(
             )
             BookSort.FINISHED_DATE -> filtered.sortedWith(
                 compareByDescending<BookEntity> { it.finishedAtEpochMs ?: -1L }
+                    .thenBy { it.title.lowercase(Locale.ROOT) },
+            )
+            BookSort.MOST_READ -> filtered.sortedWith(
+                compareByDescending<BookEntity> {
+                    CompletionHistoryHelper.completionCount(
+                        it.completedDatesJson,
+                        it.finishedAtEpochMs,
+                        isCompletedShelf = it.shelf == BookShelf.FINISHED,
+                    )
+                }.thenByDescending { it.finishedAtEpochMs ?: -1L }
                     .thenBy { it.title.lowercase(Locale.ROOT) },
             )
         }
@@ -445,6 +457,11 @@ class BooksViewModel(
                 synopsis = result.synopsis,
                 genresJson = IndexRepository.encodeStringList(result.genres),
                 finishedAtEpochMs = if (shelf == BookShelf.FINISHED) System.currentTimeMillis() else null,
+                completedDatesJson = if (shelf == BookShelf.FINISHED) {
+                    CompletionHistoryHelper.encodeDates(listOf(System.currentTimeMillis()))
+                } else {
+                    null
+                },
                 metadataUpdatedAtEpochMs = System.currentTimeMillis(),
             )
             val savedId = repository.saveBook(newBook)
@@ -502,7 +519,15 @@ class BooksViewModel(
             } else {
                 book.finishedAtEpochMs
             }
-            val toSave = book.copy(finishedAtEpochMs = finishedAt)
+            val datesJson = if (book.shelf == BookShelf.FINISHED && finishedAt != null && book.completedDatesJson == null) {
+                CompletionHistoryHelper.encodeDates(listOf(finishedAt))
+            } else {
+                book.completedDatesJson
+            }
+            val toSave = book.copy(
+                finishedAtEpochMs = finishedAt,
+                completedDatesJson = datesJson,
+            )
             val savedId = repository.saveBook(toSave)
             if (book.id == 0L) {
                 statusMessage.value = "Added ${book.title} to ${book.shelf.displayName}"
@@ -543,14 +568,74 @@ class BooksViewModel(
 
     fun quickMoveShelf(book: BookEntity, shelf: BookShelf) {
         val now = System.currentTimeMillis()
+        val (datesJson, latestFinished) = if (shelf == BookShelf.FINISHED && book.shelf != BookShelf.FINISHED) {
+            CompletionHistoryHelper.recordCompletionIfNewDay(book.completedDatesJson, book.finishedAtEpochMs, now)
+        } else if (shelf == BookShelf.FINISHED) {
+            book.completedDatesJson to (book.finishedAtEpochMs ?: now)
+        } else {
+            book.completedDatesJson to book.finishedAtEpochMs
+        }
         val updated = book.copy(
             shelf = shelf,
             startedAtEpochMs = if (shelf == BookShelf.READING) book.startedAtEpochMs ?: now else book.startedAtEpochMs,
-            finishedAtEpochMs = if (shelf == BookShelf.FINISHED) book.finishedAtEpochMs ?: now else book.finishedAtEpochMs,
+            finishedAtEpochMs = latestFinished,
+            completedDatesJson = datesJson,
             currentPage = if (shelf == BookShelf.FINISHED && book.pageCount != null) book.pageCount else book.currentPage,
         )
         saveBook(updated)
         statusMessage.value = "Moved ${book.title} to ${shelf.displayName}"
+    }
+
+    fun logReread(book: BookEntity, dateEpochMs: Long = System.currentTimeMillis()) {
+        val (newJson, newLatest) = CompletionHistoryHelper.addCompletionDate(
+            existingJson = book.completedDatesJson,
+            existingPrimaryDate = book.finishedAtEpochMs,
+            newDateEpochMs = dateEpochMs,
+        )
+        val newCount = CompletionHistoryHelper.decodeDates(newJson).size
+        saveBook(
+            book.copy(
+                shelf = BookShelf.FINISHED,
+                currentPage = book.pageCount ?: book.currentPage,
+                completedDatesJson = newJson,
+                finishedAtEpochMs = newLatest,
+            ),
+        )
+        statusMessage.value = if (newCount > 1) {
+            "Logged reread of ${book.title} (${newCount}×)"
+        } else {
+            "Logged finish date for ${book.title}"
+        }
+    }
+
+    fun startReread(book: BookEntity) {
+        val preservedJson = CompletionHistoryHelper.encodeDates(
+            CompletionHistoryHelper.effectiveDates(book.completedDatesJson, book.finishedAtEpochMs),
+        )
+        saveBook(
+            book.copy(
+                shelf = BookShelf.READING,
+                currentPage = 0,
+                startedAtEpochMs = System.currentTimeMillis(),
+                completedDatesJson = preservedJson,
+            ),
+        )
+        statusMessage.value = "Started rereading ${book.title}"
+    }
+
+    fun removeCompletedDate(book: BookEntity, indexInAscendingList: Int) {
+        val (newJson, newLatest) = CompletionHistoryHelper.removeCompletionDateAt(
+            existingJson = book.completedDatesJson,
+            existingPrimaryDate = book.finishedAtEpochMs,
+            indexInAscendingList = indexInAscendingList,
+        )
+        saveBook(
+            book.copy(
+                completedDatesJson = newJson,
+                finishedAtEpochMs = newLatest,
+            ),
+        )
+        statusMessage.value = "Removed date from ${book.title}"
     }
 
     fun updateCurrentPage(book: BookEntity, newPage: Int) {
@@ -566,11 +651,17 @@ class BooksViewModel(
             book.shelf == BookShelf.BACKLOG || book.shelf == BookShelf.UP_NEXT -> BookShelf.READING
             else -> book.shelf
         }
+        val (datesJson, latestFinished) = if (isComplete && book.shelf != BookShelf.FINISHED) {
+            CompletionHistoryHelper.recordCompletionIfNewDay(book.completedDatesJson, book.finishedAtEpochMs, now)
+        } else {
+            book.completedDatesJson to (if (isComplete) book.finishedAtEpochMs ?: now else book.finishedAtEpochMs)
+        }
         val updated = book.copy(
             currentPage = clamped,
             shelf = targetShelf,
             startedAtEpochMs = book.startedAtEpochMs ?: now,
-            finishedAtEpochMs = if (isComplete) book.finishedAtEpochMs ?: now else book.finishedAtEpochMs,
+            finishedAtEpochMs = latestFinished,
+            completedDatesJson = datesJson,
         )
         saveBook(updated)
         if (isComplete) {

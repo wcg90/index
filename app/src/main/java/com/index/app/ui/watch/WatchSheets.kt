@@ -70,6 +70,7 @@ import coil.compose.AsyncImage
 import com.index.app.data.importer.LetterboxdLinks
 import com.index.app.data.local.WatchItemEntity
 import com.index.app.data.repository.IndexRepository
+import com.index.app.domain.model.CompletionHistoryHelper
 import com.index.app.domain.model.MediaType
 import com.index.app.domain.model.WatchShelf
 import com.index.app.ui.books.formatEpochDate
@@ -479,6 +480,15 @@ fun WatchDetailSheet(
                 Button(
                     onClick = {
                         val ratingVal = ((sliderState.value * 2f).roundToInt() / 2.0).takeIf { it > 0.0 }
+                        val (updatedDatesJson, updatedWatchedAt) = if (watchedAtEpochMs != item.watchedAtEpochMs) {
+                            CompletionHistoryHelper.updateLatestDate(
+                                existingJson = item.completedDatesJson,
+                                existingPrimaryDate = item.watchedAtEpochMs,
+                                newLatestDateEpochMs = watchedAtEpochMs,
+                            )
+                        } else {
+                            item.completedDatesJson to watchedAtEpochMs
+                        }
                         onSave(
                             item.copy(
                                 title = title.trim(),
@@ -488,7 +498,8 @@ fun WatchDetailSheet(
                                 onGoogleTv = onGoogleTv,
                                 currentSeason = currentSeason.toIntOrNull(),
                                 currentEpisode = currentEpisode.toIntOrNull(),
-                                watchedAtEpochMs = watchedAtEpochMs,
+                                watchedAtEpochMs = updatedWatchedAt,
+                                completedDatesJson = updatedDatesJson,
                                 overview = overview.trim().takeIf { it.isNotEmpty() },
                                 tagsJson = IndexRepository.encodeStringList(tagsText.split(',')),
                                 notes = notes.trim().takeIf { it.isNotEmpty() },

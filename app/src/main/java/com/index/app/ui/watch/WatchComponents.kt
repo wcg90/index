@@ -56,6 +56,7 @@ import coil.compose.AsyncImage
 import com.index.app.data.importer.LetterboxdLinks
 import com.index.app.data.local.WatchItemEntity
 import com.index.app.data.repository.IndexRepository
+import com.index.app.domain.model.CompletionHistoryHelper
 import com.index.app.domain.model.MediaType
 import com.index.app.domain.model.TvProgressHelper
 import com.index.app.domain.model.WatchShelf
@@ -91,6 +92,9 @@ fun WatchCard(
         if (item.mediaType == MediaType.TV && item.shelf == WatchShelf.WATCHING) {
             TvProgressHelper.calculateProgress(item.currentSeason, item.currentEpisode, seasonCounts)
         } else null
+    }
+    val watchCount = remember(item.completedDatesJson, item.watchedAtEpochMs) {
+        CompletionHistoryHelper.effectiveDates(item.completedDatesJson, item.watchedAtEpochMs).size
     }
 
     ElevatedCard(
@@ -206,6 +210,13 @@ fun WatchCard(
                             bg = MaterialTheme.colorScheme.primaryContainer,
                             fg = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
+                        if (watchCount > 1) {
+                            WatchPill(
+                                text = "${watchCount}×",
+                                bg = MaterialTheme.colorScheme.tertiaryContainer,
+                                fg = MaterialTheme.colorScheme.onTertiaryContainer,
+                            )
+                        }
                         item.rtScore?.let { rt ->
                             val isFresh = rt >= 60
                             WatchPill(

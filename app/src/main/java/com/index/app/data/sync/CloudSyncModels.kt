@@ -63,6 +63,7 @@ data class SyncBook(
     @SerialName("tags_json") val tagsJson: String? = null,
     @SerialName("libby_availability_map_json") val libbyAvailabilityMapJson: String? = null,
     @SerialName("metadata_updated_at_epoch_ms") val metadataUpdatedAtEpochMs: Long? = null,
+    @SerialName("completed_dates_json") val completedDatesJson: String? = null,
 )
 
 @Serializable
@@ -101,6 +102,7 @@ data class SyncWatchItem(
     @SerialName("trailer_url") val trailerUrl: String? = null,
     @SerialName("season_episode_counts_json") val seasonEpisodeCountsJson: String? = null,
     @SerialName("tags_json") val tagsJson: String? = null,
+    @SerialName("completed_dates_json") val completedDatesJson: String? = null,
 )
 
 @Serializable
@@ -183,6 +185,7 @@ fun BookEntity.toSyncBook(): SyncBook = SyncBook(
     tagsJson = tagsJson,
     libbyAvailabilityMapJson = libbyAvailabilityMapJson,
     metadataUpdatedAtEpochMs = metadataUpdatedAtEpochMs,
+    completedDatesJson = completedDatesJson,
 )
 
 fun SyncBook.toEntity(): BookEntity = BookEntity(
@@ -221,6 +224,7 @@ fun SyncBook.toEntity(): BookEntity = BookEntity(
     syncId = syncId,
     updatedAtEpochMs = updatedAtEpochMs,
     deletedAtEpochMs = deletedAtEpochMs,
+    completedDatesJson = completedDatesJson,
 )
 
 fun WatchItemEntity.toSyncWatchItem(): SyncWatchItem = SyncWatchItem(
@@ -258,6 +262,7 @@ fun WatchItemEntity.toSyncWatchItem(): SyncWatchItem = SyncWatchItem(
     trailerUrl = trailerUrl,
     seasonEpisodeCountsJson = seasonEpisodeCountsJson,
     tagsJson = tagsJson,
+    completedDatesJson = completedDatesJson,
 )
 
 fun SyncWatchItem.toEntityOrNull(): WatchItemEntity? {
@@ -298,6 +303,7 @@ fun SyncWatchItem.toEntityOrNull(): WatchItemEntity? {
         syncId = syncId,
         updatedAtEpochMs = updatedAtEpochMs,
         deletedAtEpochMs = deletedAtEpochMs,
+        completedDatesJson = completedDatesJson,
     )
 }
 

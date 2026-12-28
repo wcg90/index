@@ -2,6 +2,7 @@ package com.index.app.data.importer
 
 import com.index.app.data.local.WatchItemEntity
 import com.index.app.data.repository.IndexRepository
+import com.index.app.domain.model.CompletionHistoryHelper
 import com.index.app.domain.model.MediaType
 import com.index.app.domain.model.WatchShelf
 import java.util.Locale
@@ -116,6 +117,9 @@ object WatchDeduplicator {
             .distinct()
             .joinToString("\n\n")
             .takeIf { it.isNotEmpty() }
+        val (mergedDatesJson, mergedLatestWatched) = CompletionHistoryHelper.mergeDatesByDay(
+            group.map { CompletionHistoryHelper.effectiveDates(it.completedDatesJson, it.watchedAtEpochMs) },
+        )
 
         val merged = primary.copy(
             tmdbId = group.firstNotNullOfOrNull { it.tmdbId },
@@ -141,7 +145,8 @@ object WatchDeduplicator {
             nextReleaseDate = group.firstNotNullOfOrNull { it.nextReleaseDate?.takeIf { s -> s.isNotBlank() } },
             notes = notes,
             addedAtEpochMs = group.minOf { it.addedAtEpochMs },
-            watchedAtEpochMs = group.mapNotNull { it.watchedAtEpochMs }.maxOrNull(),
+            watchedAtEpochMs = mergedLatestWatched,
+            completedDatesJson = mergedDatesJson,
             metadataUpdatedAtEpochMs = group.mapNotNull { it.metadataUpdatedAtEpochMs }.maxOrNull(),
             overview = group.firstNotNullOfOrNull { it.overview?.takeIf { s -> s.isNotBlank() } },
             genresJson = mergedGenres,

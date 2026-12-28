@@ -2,7 +2,9 @@ package com.index.app
 
 import com.index.app.data.remote.LetterboxdRssParser
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -64,5 +66,33 @@ class LetterboxdRssParserTest {
         assertEquals("letterboxd-watch-102", arrival.guid)
         assertEquals(329865, arrival.tmdbMovieId)
         assertNull(arrival.review)
+        assertFalse(arrival.isRewatch)
+    }
+
+    @Test
+    fun parsesRewatchFlagFromLetterboxdRss() {
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <rss version="2.0"
+                 xmlns:letterboxd="https://letterboxd.com"
+                 xmlns:tmdb="https://themoviedb.org">
+              <channel>
+                <item>
+                  <title>Arrival, 2016 - ★★★★★</title>
+                  <guid isPermaLink="false">letterboxd-watch-201</guid>
+                  <letterboxd:watchedDate>2026-12-27</letterboxd:watchedDate>
+                  <letterboxd:rewatch>Yes</letterboxd:rewatch>
+                  <letterboxd:filmTitle>Arrival</letterboxd:filmTitle>
+                  <letterboxd:filmYear>2016</letterboxd:filmYear>
+                  <letterboxd:memberRating>5.0</letterboxd:memberRating>
+                  <tmdb:movieId>329865</tmdb:movieId>
+                </item>
+              </channel>
+            </rss>
+        """.trimIndent()
+
+        val entry = LetterboxdRssParser.parse(xml).single()
+        assertTrue(entry.isRewatch)
+        assertEquals(329865, entry.tmdbMovieId)
     }
 }

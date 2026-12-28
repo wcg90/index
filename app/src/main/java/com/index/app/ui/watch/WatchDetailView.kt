@@ -31,12 +31,16 @@ import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -46,6 +50,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -64,13 +69,17 @@ import coil.compose.AsyncImage
 import com.index.app.data.importer.LetterboxdLinks
 import com.index.app.data.local.WatchItemEntity
 import com.index.app.data.repository.IndexRepository
+import com.index.app.domain.model.CompletionHistoryHelper
 import com.index.app.domain.model.MediaType
 import com.index.app.domain.model.TvProgressHelper
 import com.index.app.domain.model.WatchShelf
 import com.index.app.ui.books.formatEpochDate
+import com.index.app.ui.books.formatFriendlyEpochDate
+import com.index.app.ui.books.fromUtcPickerMillis
+import com.index.app.ui.books.toUtcPickerMillis
 import java.util.Locale
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun WatchDetailView(
     item: WatchItemEntity,
@@ -84,10 +93,18 @@ fun WatchDetailView(
     onToggleGoogleTv: () -> Unit,
     onIncrementEpisode: () -> Unit,
     onRefreshMetadata: () -> Unit,
+    onLogRewatch: (Long) -> Unit = {},
+    onStartRewatch: () -> Unit = {},
+    onRemoveCompletedDate: (Int) -> Unit = {},
 ) {
     val context = LocalContext.current
     var showDeleteConfirm by remember(item.id) { mutableStateOf(false) }
     var expandOverview by remember(item.id) { mutableStateOf(false) }
+    var showLogRewatchPicker by remember(item.id) { mutableStateOf(false) }
+
+    val completedDates = remember(item.completedDatesJson, item.watchedAtEpochMs) {
+        CompletionHistoryHelper.effectiveDates(item.completedDatesJson, item.watchedAtEpochMs)
+    }
 
     val providers = remember(item.streamingProvidersJson) { IndexRepository.decodeProviders(item.streamingProvidersJson) }
     val genres = remember(item.genresJson) { IndexRepository.decodeStringList(item.genresJson) }
@@ -231,6 +248,13 @@ fun WatchDetailView(
                             fg = MaterialTheme.colorScheme.onSecondaryContainer,
                         )
                     }
+                    if (completedDates.size > 1) {
+                        DetailBadge(
+                            text = "Watched ${completedDates.size}×",
+                            bg = MaterialTheme.colorScheme.primaryContainer,
+                            fg = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
                 }
             }
         }
@@ -314,13 +338,27 @@ fun WatchDetailView(
                         )
                     }
                     Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = onIncrementEpisode) {
-                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("+1 Ep")
-                        }
-                        if (item.shelf != WatchShelf.WATCHED) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (item.shelf == WatchShelf.WATCHED) {
+                            Button(onClick = { showLogRewatchPicker = true }) {
+                                Icon(Icons.Filled.Repeat, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (completedDates.isEmpty()) "Log Watch Date" else "Log Rewatch")
+                            }
+                            OutlinedButton(onClick = onStartRewatch) {
+                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Start Rewatch")
+                            }
+                        } else {
+                            OutlinedButton(onClick = onIncrementEpisode) {
+                                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("+1 Ep")
+                            }
                             Button(onClick = { onQuickMoveShelf(WatchShelf.WATCHED) }) {
                                 Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
@@ -339,6 +377,13 @@ fun WatchDetailView(
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (item.shelf == WatchShelf.WATCHED) {
+                AssistChip(
+                    onClick = { showLogRewatchPicker = true },
+                    label = { Text(if (completedDates.isEmpty()) "Log Watch Date" else "Log Rewatch") },
+                    leadingIcon = { Icon(Icons.Filled.Repeat, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                )
+            }
             item.trailerUrl?.takeIf { it.isNotBlank() }?.let { url ->
                 AssistChip(
                     onClick = { openExternalUrl(context, url) },
@@ -432,12 +477,79 @@ fun WatchDetailView(
         // Dates & Notes
         ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Dates & Notes", style = MaterialTheme.typography.titleSmall)
-                Text(
-                    text = "Watched: ${formatEpochDate(item.watchedAtEpochMs) ?: "Not set"}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Dates & Notes", style = MaterialTheme.typography.titleSmall)
+                    if (item.shelf == WatchShelf.WATCHED || completedDates.isNotEmpty()) {
+                        TextButton(
+                            onClick = { showLogRewatchPicker = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        ) {
+                            Text(if (completedDates.isEmpty()) "+ Add Date" else "+ Log Rewatch")
+                        }
+                    }
+                }
+                if (completedDates.isEmpty()) {
+                    Text(
+                        text = "Watched: Not set",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        completedDates.withIndex().reversed().forEach { (idx, dateMs) ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = formatFriendlyEpochDate(dateMs) ?: formatEpochDate(dateMs).orEmpty(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    if (idx > 0) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                                            shape = RoundedCornerShape(6.dp),
+                                        ) {
+                                            Text(
+                                                text = "Rewatch",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    } else if (completedDates.size > 1) {
+                                        Text(
+                                            text = "1st watch",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { onRemoveCompletedDate(idx) },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Remove date",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 if (!item.notes.isNullOrBlank()) {
                     Text(text = item.notes, style = MaterialTheme.typography.bodyMedium)
                 } else {
@@ -451,6 +563,30 @@ fun WatchDetailView(
         }
 
         Spacer(Modifier.height(16.dp))
+    }
+
+    if (showLogRewatchPicker) {
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = toUtcPickerMillis(System.currentTimeMillis()),
+        )
+        DatePickerDialog(
+            onDismissRequest = { showLogRewatchPicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val selectedMs = fromUtcPickerMillis(pickerState.selectedDateMillis)
+                            ?: System.currentTimeMillis()
+                        showLogRewatchPicker = false
+                        onLogRewatch(selectedMs)
+                    },
+                ) { Text("Log") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogRewatchPicker = false }) { Text("Cancel") }
+            },
+        ) {
+            DatePicker(state = pickerState)
+        }
     }
 
     if (showDeleteConfirm) {

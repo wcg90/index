@@ -3,6 +3,7 @@ package com.index.app.data.importer
 import com.index.app.data.local.BookEntity
 import com.index.app.data.remote.HttpClientFactory
 import com.index.app.domain.model.BookShelf
+import com.index.app.domain.model.CompletionHistoryHelper
 import com.index.app.domain.model.LibraryAvailability
 import kotlinx.serialization.encodeToString
 import java.util.Locale
@@ -112,6 +113,9 @@ object BookDeduplicator {
             .distinct()
             .joinToString("\n\n")
             .takeIf { it.isNotEmpty() }
+        val (mergedDatesJson, mergedLatestFinished) = CompletionHistoryHelper.mergeDatesByDay(
+            group.map { CompletionHistoryHelper.effectiveDates(it.completedDatesJson, it.finishedAtEpochMs) },
+        )
 
         val merged = primary.copy(
             title = bestTitle,
@@ -136,7 +140,8 @@ object BookDeduplicator {
             libbyCheckedAtEpochMs = group.mapNotNull { it.libbyCheckedAtEpochMs }.maxOrNull(),
             notes = notes,
             addedAtEpochMs = group.minOf { it.addedAtEpochMs },
-            finishedAtEpochMs = group.mapNotNull { it.finishedAtEpochMs }.maxOrNull(),
+            finishedAtEpochMs = mergedLatestFinished,
+            completedDatesJson = mergedDatesJson,
             currentPage = group.mapNotNull { it.currentPage }.maxOrNull(),
             startedAtEpochMs = group.mapNotNull { it.startedAtEpochMs }.minOrNull(),
             synopsis = group.firstNotNullOfOrNull { it.synopsis?.takeIf { s -> s.isNotBlank() } },

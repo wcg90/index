@@ -3,6 +3,7 @@ package com.index.app.data.sync
 import com.index.app.data.importer.BookDeduplicator
 import com.index.app.data.importer.WatchDeduplicator
 import com.index.app.data.remote.HttpClientFactory
+import com.index.app.domain.model.CompletionHistoryHelper
 import com.index.app.domain.model.LibraryAvailability
 import kotlinx.serialization.encodeToString
 import java.util.Locale
@@ -201,6 +202,25 @@ object CloudSyncMergeEngine {
         } else {
             winner.notes
         }
+        val (mergedBookDatesJson, mergedFinishedAt) = if (isCanonicalDedupe && !localDeleted && !remoteDeleted) {
+            val (json, latest) = CompletionHistoryHelper.mergeDatesByDay(
+                listOf(
+                    CompletionHistoryHelper.effectiveDates(local.completedDatesJson, local.finishedAtEpochMs),
+                    CompletionHistoryHelper.effectiveDates(remote.completedDatesJson, remote.finishedAtEpochMs),
+                ),
+            )
+            json to (latest ?: winner.finishedAtEpochMs ?: loser.finishedAtEpochMs)
+        } else {
+            val resolvedJson = if (winner.completedDatesJson == null &&
+                loser.completedDatesJson != null &&
+                winner.finishedAtEpochMs == loser.finishedAtEpochMs
+            ) {
+                loser.completedDatesJson
+            } else {
+                winner.completedDatesJson
+            }
+            resolvedJson to winner.finishedAtEpochMs
+        }
 
         return winner.copy(
             syncId = unifiedSyncId,
@@ -219,7 +239,8 @@ object CloudSyncMergeEngine {
             currentPage = if (isCanonicalDedupe) (winner.currentPage ?: loser.currentPage) else winner.currentPage,
             addedAtEpochMs = minPositive(local.addedAtEpochMs, remote.addedAtEpochMs),
             startedAtEpochMs = if (isCanonicalDedupe) minPositiveNullable(local.startedAtEpochMs, remote.startedAtEpochMs) else winner.startedAtEpochMs,
-            finishedAtEpochMs = if (isCanonicalDedupe) (winner.finishedAtEpochMs ?: loser.finishedAtEpochMs) else winner.finishedAtEpochMs,
+            finishedAtEpochMs = mergedFinishedAt,
+            completedDatesJson = mergedBookDatesJson,
             tagsJson = if (isCanonicalDedupe && !localDeleted && !remoteDeleted) {
                 mergeStringListJson(winner.tagsJson, loser.tagsJson)
             } else {
@@ -270,6 +291,7 @@ object CloudSyncMergeEngine {
         if ((book.currentPage ?: 0) > 0) score += 3
         if (!book.notes.isNullOrBlank()) score += 2
         if (book.finishedAtEpochMs != null) score += 2
+        if (!book.completedDatesJson.isNullOrBlank()) score += 1
         if (!book.hardcoverId.isNullOrBlank()) score += 1
         return score
     }
@@ -351,6 +373,25 @@ object CloudSyncMergeEngine {
         } else {
             winner.notes
         }
+        val (mergedWatchDatesJson, mergedWatchedAt) = if (isCanonicalDedupe && !localDeleted && !remoteDeleted) {
+            val (json, latest) = CompletionHistoryHelper.mergeDatesByDay(
+                listOf(
+                    CompletionHistoryHelper.effectiveDates(local.completedDatesJson, local.watchedAtEpochMs),
+                    CompletionHistoryHelper.effectiveDates(remote.completedDatesJson, remote.watchedAtEpochMs),
+                ),
+            )
+            json to (latest ?: winner.watchedAtEpochMs ?: loser.watchedAtEpochMs)
+        } else {
+            val resolvedJson = if (winner.completedDatesJson == null &&
+                loser.completedDatesJson != null &&
+                winner.watchedAtEpochMs == loser.watchedAtEpochMs
+            ) {
+                loser.completedDatesJson
+            } else {
+                winner.completedDatesJson
+            }
+            resolvedJson to winner.watchedAtEpochMs
+        }
 
         return winner.copy(
             syncId = unifiedSyncId,
@@ -369,7 +410,8 @@ object CloudSyncMergeEngine {
             currentEpisode = if (isCanonicalDedupe) (winner.currentEpisode ?: loser.currentEpisode) else winner.currentEpisode,
             onGoogleTv = if (isCanonicalDedupe) (local.onGoogleTv || remote.onGoogleTv) else winner.onGoogleTv,
             addedAtEpochMs = minPositive(local.addedAtEpochMs, remote.addedAtEpochMs),
-            watchedAtEpochMs = if (isCanonicalDedupe) (winner.watchedAtEpochMs ?: loser.watchedAtEpochMs) else winner.watchedAtEpochMs,
+            watchedAtEpochMs = mergedWatchedAt,
+            completedDatesJson = mergedWatchDatesJson,
             tagsJson = if (isCanonicalDedupe && !localDeleted && !remoteDeleted) {
                 mergeStringListJson(winner.tagsJson, loser.tagsJson)
             } else {
@@ -418,6 +460,7 @@ object CloudSyncMergeEngine {
         if (item.currentSeason != null || item.currentEpisode != null) score += 3
         if (!item.notes.isNullOrBlank()) score += 2
         if (item.watchedAtEpochMs != null) score += 2
+        if (!item.completedDatesJson.isNullOrBlank()) score += 1
         if (item.tmdbId != null) score += 1
         return score
     }

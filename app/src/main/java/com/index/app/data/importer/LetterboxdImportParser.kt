@@ -1,6 +1,7 @@
 package com.index.app.data.importer
 
 import com.index.app.data.local.WatchItemEntity
+import com.index.app.domain.model.CompletionHistoryHelper
 import com.index.app.domain.model.MediaType
 import com.index.app.domain.model.WatchShelf
 import java.io.InputStream
@@ -20,6 +21,7 @@ data class ParsedLetterboxdFilm(
     val watchedDateEpochMs: Long? = null,
     val review: String? = null,
     val letterboxdUri: String? = null,
+    val watchedDates: List<Long> = emptyList(),
 )
 
 enum class LetterboxdCsvKind {
@@ -49,8 +51,18 @@ object LetterboxdImportParser {
 
     private val dateFormatter = DateTimeFormatter.ISO_LOCAL_DATE
 
+    private data class RawFilmRow(
+        val film: ParsedLetterboxdFilm,
+        val diaryWatchedDateMs: Long? = null,
+    )
+
+    private data class AccumulatedFilm(
+        val film: ParsedLetterboxdFilm,
+        val diaryDates: Set<Long> = emptySet(),
+    )
+
     fun parseZip(inputStream: InputStream): List<ParsedLetterboxdFilm> {
-        val merged = LinkedHashMap<String, ParsedLetterboxdFilm>()
+        val merged = LinkedHashMap<String, AccumulatedFilm>()
         ZipInputStream(inputStream).use { zip ->
             var entry = zip.nextEntry
             while (entry != null) {
@@ -67,14 +79,14 @@ object LetterboxdImportParser {
                 entry = zip.nextEntry
             }
         }
-        return merged.values.toList()
+        return finalizeFilms(merged)
     }
 
     fun parseCsv(csvContent: String, fileName: String? = null): List<ParsedLetterboxdFilm> {
         val kind = detectKind(csvContent, fileName)
-        val merged = LinkedHashMap<String, ParsedLetterboxdFilm>()
+        val merged = LinkedHashMap<String, AccumulatedFilm>()
         parseCsvWithKind(csvContent, kind).forEach { mergeFilm(merged, it) }
-        return merged.values.toList()
+        return finalizeFilms(merged)
     }
 
     fun isZipBytes(header: ByteArray): Boolean =
@@ -91,11 +103,21 @@ object LetterboxdImportParser {
                 val title = CsvParser.escapeCell(movie.title)
                 val year = movie.releaseYear?.toString().orEmpty()
                 val rating = formatLetterboxdRating(movie.personalRating)
-                val watchedDate = movie.watchedAtEpochMs?.let { ms ->
-                    Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate().format(dateFormatter)
-                }.orEmpty()
                 val review = CsvParser.escapeCell(movie.notes.orEmpty())
-                appendLine("$title,$year,$rating,$watchedDate,$review")
+                val dates = CompletionHistoryHelper
+                    .effectiveDates(movie.completedDatesJson, movie.watchedAtEpochMs)
+                    .sortedDescending()
+                if (dates.isEmpty()) {
+                    appendLine("$title,$year,$rating,,$review")
+                } else {
+                    for (ms in dates) {
+                        val watchedDate = Instant.ofEpochMilli(ms)
+                            .atZone(ZoneOffset.UTC)
+                            .toLocalDate()
+                            .format(dateFormatter)
+                        appendLine("$title,$year,$rating,$watchedDate,$review")
+                    }
+                }
             }
         }
     }
@@ -110,7 +132,7 @@ object LetterboxdImportParser {
         }
     }
 
-    private fun parseCsvWithKind(csvContent: String, kind: LetterboxdCsvKind): List<ParsedLetterboxdFilm> {
+    private fun parseCsvWithKind(csvContent: String, kind: LetterboxdCsvKind): List<RawFilmRow> {
         val records = CsvParser.parse(csvContent)
         val shelf = if (kind == LetterboxdCsvKind.WATCHLIST) WatchShelf.WATCHLIST else WatchShelf.WATCHED
         return records.mapNotNull { row ->
@@ -119,31 +141,47 @@ object LetterboxdImportParser {
                 ?: return@mapNotNull null
             val year = row["Year"]?.toIntOrNull()?.takeIf { it in 1888..2035 }
             val rating = row["Rating"]?.toDoubleOrNull()?.takeIf { it in 0.5..5.0 }
-            val watchedDateStr = row["Watched Date"]?.takeIf { it.isNotBlank() }
+            val explicitWatchedStr = row["Watched Date"]?.takeIf { it.isNotBlank() }
+            val watchedDateStr = explicitWatchedStr
                 ?: if (kind != LetterboxdCsvKind.WATCHLIST) row["Date"]?.takeIf { it.isNotBlank() } else null
             val watchedDateMs = watchedDateStr?.let { parseIsoDateMs(it) }
+            val isDiaryOrReview = kind == LetterboxdCsvKind.DIARY || kind == LetterboxdCsvKind.REVIEWS
+            val diaryWatchedMs = if (isDiaryOrReview) {
+                (explicitWatchedStr?.let { parseIsoDateMs(it) }) ?: watchedDateMs
+            } else {
+                null
+            }
             val review = row["Review"]?.takeIf { it.isNotBlank() }
             val uri = row["Letterboxd URI"]?.takeIf { it.isNotBlank() }
 
-            ParsedLetterboxdFilm(
-                title = name,
-                year = year,
-                shelf = shelf,
-                rating = rating,
-                watchedDateEpochMs = watchedDateMs,
-                review = review,
-                letterboxdUri = uri,
+            RawFilmRow(
+                film = ParsedLetterboxdFilm(
+                    title = name,
+                    year = year,
+                    shelf = shelf,
+                    rating = rating,
+                    watchedDateEpochMs = watchedDateMs,
+                    review = review,
+                    letterboxdUri = uri,
+                ),
+                diaryWatchedDateMs = diaryWatchedMs,
             )
         }
     }
 
-    private fun mergeFilm(target: MutableMap<String, ParsedLetterboxdFilm>, incoming: ParsedLetterboxdFilm) {
+    private fun mergeFilm(target: MutableMap<String, AccumulatedFilm>, row: RawFilmRow) {
+        val incoming = row.film
         val key = "${incoming.title.lowercase(Locale.ROOT).trim()}|${incoming.year ?: ""}"
-        val existing = target[key]
-        if (existing == null) {
-            target[key] = incoming
+        val existingAcc = target[key]
+        if (existingAcc == null) {
+            target[key] = AccumulatedFilm(
+                film = incoming,
+                diaryDates = setOfNotNull(row.diaryWatchedDateMs),
+            )
             return
         }
+
+        val existing = existingAcc.film
 
         // WATCHED always takes precedence over WATCHLIST.
         val resolvedShelf = if (existing.shelf == WatchShelf.WATCHED || incoming.shelf == WatchShelf.WATCHED) {
@@ -165,15 +203,43 @@ object LetterboxdImportParser {
             .joinToString("\n\n")
             .takeIf { it.isNotEmpty() }
 
-        target[key] = existing.copy(
-            year = existing.year ?: incoming.year,
-            shelf = resolvedShelf,
-            rating = incoming.rating ?: existing.rating,
-            watchedDateEpochMs = resolvedDate,
-            review = resolvedReview,
-            letterboxdUri = existing.letterboxdUri ?: incoming.letterboxdUri,
+        val mergedDiaryDates = if (row.diaryWatchedDateMs != null) {
+            existingAcc.diaryDates + row.diaryWatchedDateMs
+        } else {
+            existingAcc.diaryDates
+        }
+
+        target[key] = AccumulatedFilm(
+            film = existing.copy(
+                year = existing.year ?: incoming.year,
+                shelf = resolvedShelf,
+                rating = incoming.rating ?: existing.rating,
+                watchedDateEpochMs = resolvedDate,
+                review = resolvedReview,
+                letterboxdUri = existing.letterboxdUri ?: incoming.letterboxdUri,
+            ),
+            diaryDates = mergedDiaryDates,
         )
     }
+
+    private fun finalizeFilms(accumulated: Map<String, AccumulatedFilm>): List<ParsedLetterboxdFilm> =
+        accumulated.values.map { acc ->
+            val dates = if (acc.diaryDates.isNotEmpty()) {
+                acc.diaryDates.sorted()
+            } else {
+                listOfNotNull(acc.film.watchedDateEpochMs)
+            }
+            val latestDiary = acc.diaryDates.maxOrNull()
+            val resolvedPrimary = when {
+                latestDiary != null && acc.film.watchedDateEpochMs != null -> maxOf(acc.film.watchedDateEpochMs, latestDiary)
+                latestDiary != null -> latestDiary
+                else -> acc.film.watchedDateEpochMs
+            }
+            acc.film.copy(
+                watchedDateEpochMs = resolvedPrimary,
+                watchedDates = dates,
+            )
+        }
 
     private fun kindFromFileName(baseName: String): LetterboxdCsvKind? = when (baseName.lowercase(Locale.ROOT)) {
         "watchlist.csv" -> LetterboxdCsvKind.WATCHLIST

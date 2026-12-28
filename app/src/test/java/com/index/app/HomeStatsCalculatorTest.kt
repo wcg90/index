@@ -2,7 +2,9 @@ package com.index.app
 
 import com.index.app.data.local.BookEntity
 import com.index.app.data.local.WatchItemEntity
+import com.index.app.domain.model.ActivityKind
 import com.index.app.domain.model.BookShelf
+import com.index.app.domain.model.CompletionHistoryHelper
 import com.index.app.domain.model.HomeStatsCalculator
 import com.index.app.domain.model.MediaType
 import com.index.app.domain.model.WatchShelf
@@ -57,5 +59,71 @@ class HomeStatsCalculatorTest {
         assertEquals(0, stats.ratedCount)
         assertNull(stats.averagePersonalRating)
         assertEquals(emptyList<Pair<String, Int>>(), stats.topGenres)
+    }
+
+    @Test
+    fun countsRewatchesAndRereadsTowardGoalsAndBuildsActivityTimeline() {
+        val b2024 = epochFor("2024-02-01")
+        val b2026 = epochFor("2026-04-10")
+        val m2025 = epochFor("2025-07-01")
+        val m2026a = epochFor("2026-01-15")
+        val m2026b = epochFor("2026-11-20")
+        val tv2024 = epochFor("2024-09-01")
+        val tv2026 = epochFor("2026-06-05")
+
+        val books = listOf(
+            BookEntity(
+                id = 1,
+                title = "Dune",
+                author = "Frank Herbert",
+                shelf = BookShelf.READING, // actively rereading again while keeping prior dates
+                finishedAtEpochMs = b2026,
+                completedDatesJson = CompletionHistoryHelper.encodeDates(listOf(b2024, b2026)),
+            ),
+        )
+        val watch = listOf(
+            WatchItemEntity(
+                id = 2,
+                mediaType = MediaType.MOVIE,
+                title = "Arrival",
+                releaseYear = 2016,
+                shelf = WatchShelf.WATCHED,
+                watchedAtEpochMs = m2026b,
+                completedDatesJson = CompletionHistoryHelper.encodeDates(listOf(m2025, m2026a, m2026b)),
+            ),
+            WatchItemEntity(
+                id = 3,
+                mediaType = MediaType.TV,
+                title = "Severance",
+                releaseYear = 2022,
+                shelf = WatchShelf.WATCHED,
+                watchedAtEpochMs = tv2026,
+                completedDatesJson = CompletionHistoryHelper.encodeDates(listOf(tv2024, tv2026)),
+            ),
+        )
+
+        val stats = HomeStatsCalculator.calculate(books, watch, year = 2026, zoneId = ZoneOffset.UTC)
+        assertEquals(1, stats.booksFinishedThisYear)
+        assertEquals(1, stats.bookRereadsThisYear)
+        assertEquals(2, stats.moviesWatchedThisYear)
+        assertEquals(2, stats.movieRewatchesThisYear)
+        assertEquals(1, stats.tvWatchedThisYear)
+        assertEquals(1, stats.tvRewatchesThisYear)
+
+        val timeline = HomeStatsCalculator.buildActivityTimeline(books, watch)
+        assertEquals(7, timeline.size)
+        assertEquals("Arrival", timeline[0].title)
+        assertEquals(ActivityKind.MOVIE, timeline[0].kind)
+        assertEquals(2, timeline[0].occurrenceIndex)
+        assertEquals(3, timeline[0].totalCount)
+        assertEquals(true, timeline[0].isRepeat)
+        assertEquals("Severance", timeline[1].title)
+        assertEquals(true, timeline[1].isRepeat)
+        assertEquals("Dune", timeline[2].title)
+        assertEquals(true, timeline[2].isRepeat)
+        assertEquals("Reread", timeline[2].repeatLabel)
+        // Oldest entry is first watch of Dune (not a repeat)
+        assertEquals("Dune", timeline.last().title)
+        assertEquals(false, timeline.last().isRepeat)
     }
 }

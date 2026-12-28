@@ -3,6 +3,7 @@ package com.index.app
 import com.index.app.data.importer.LetterboxdImportParser
 import com.index.app.data.importer.LetterboxdLinks
 import com.index.app.data.local.WatchItemEntity
+import com.index.app.domain.model.CompletionHistoryHelper
 import com.index.app.domain.model.MediaType
 import com.index.app.domain.model.WatchShelf
 import org.junit.Assert.assertEquals
@@ -139,6 +140,45 @@ class LetterboxdImportParserTest {
         assertFalse(csv.contains("Severance"))
         assertFalse(csv.contains("Unwatched Movie"))
         assertTrue(LetterboxdImportParser.isZipBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04)))
+    }
+
+    @Test
+    fun preservesMultipleDiaryRewatchDatesOnImportAndExportsMultipleRows() {
+        val zipBytes = buildZip(
+            mapOf(
+                "letterboxd-user/watched.csv" to """
+                    Date,Name,Year,Letterboxd URI
+                    2024-03-02,Dune: Part Two,2024,https://boxd.it/dune2
+                """.trimIndent(),
+                "letterboxd-user/diary.csv" to """
+                    Date,Name,Year,Letterboxd URI,Rating,Rewatch,Tags,Watched Date
+                    2024-03-02,Dune: Part Two,2024,https://boxd.it/dune2,4.5,No,,2024-03-01
+                    2025-07-13,Dune: Part Two,2024,https://boxd.it/dune2,5.0,Yes,,2025-07-12
+                """.trimIndent(),
+            ),
+        )
+        val films = LetterboxdImportParser.parseZip(zipBytes.inputStream())
+        assertEquals(1, films.size)
+        val dune = films.single()
+        val d1 = LocalDate.of(2024, 3, 1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        val d2 = LocalDate.of(2025, 7, 12).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        assertEquals(listOf(d1, d2), dune.watchedDates)
+        assertEquals(5.0, dune.rating ?: 0.0, 0.001)
+
+        val entity = WatchItemEntity(
+            mediaType = MediaType.MOVIE,
+            title = "Dune: Part Two",
+            releaseYear = 2024,
+            shelf = WatchShelf.WATCHED,
+            personalRating = 5.0,
+            watchedAtEpochMs = d2,
+            completedDatesJson = CompletionHistoryHelper.encodeDates(listOf(d1, d2)),
+        )
+        val exportedLines = LetterboxdImportParser.exportMoviesToLetterboxdCsv(listOf(entity)).trim().lines()
+        assertEquals(3, exportedLines.size)
+        assertEquals("Title,Year,Rating,WatchedDate,Review", exportedLines[0])
+        assertEquals("Dune: Part Two,2024,5,2025-07-12,", exportedLines[1])
+        assertEquals("Dune: Part Two,2024,5,2024-03-01,", exportedLines[2])
     }
 
     private fun buildZip(files: Map<String, String>): ByteArray {

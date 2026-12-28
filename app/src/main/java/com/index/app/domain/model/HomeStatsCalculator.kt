@@ -9,6 +9,28 @@ import java.time.ZoneId
 import java.util.Locale
 import kotlin.math.roundToInt
 
+enum class ActivityKind(val displayName: String) {
+    BOOK("Book"),
+    MOVIE("Movie"),
+    TV("TV"),
+}
+
+data class ActivityEntry(
+    val key: String,
+    val kind: ActivityKind,
+    val itemId: Long,
+    val title: String,
+    val subtitle: String,
+    val artUrl: String?,
+    val completedAtEpochMs: Long,
+    val occurrenceIndex: Int,
+    val totalCount: Int,
+    val personalRating: Double?,
+) {
+    val isRepeat: Boolean get() = occurrenceIndex > 0
+    val repeatLabel: String get() = if (kind == ActivityKind.BOOK) "Reread" else "Rewatch"
+}
+
 data class HomeStats(
     val year: Int,
     val totalBooks: Int,
@@ -21,6 +43,9 @@ data class HomeStats(
     val ratedCount: Int,
     val ratingBuckets: Map<Int, Int>,
     val topGenres: List<Pair<String, Int>>,
+    val bookRereadsThisYear: Int = 0,
+    val movieRewatchesThisYear: Int = 0,
+    val tvRewatchesThisYear: Int = 0,
 )
 
 object HomeStatsCalculator {
@@ -34,17 +59,43 @@ object HomeStatsCalculator {
         val movies = watchItems.filter { it.mediaType == MediaType.MOVIE }
         val tvShows = watchItems.filter { it.mediaType == MediaType.TV }
 
-        val booksFinishedThisYear = books.count { book ->
-            book.shelf == BookShelf.FINISHED &&
-                epochInYear(book.finishedAtEpochMs, year, zoneId)
+        var booksFinishedThisYear = 0
+        var bookRereadsThisYear = 0
+        for (book in books) {
+            if (book.shelf != BookShelf.FINISHED && book.completedDatesJson.isNullOrBlank()) continue
+            val dates = CompletionHistoryHelper.effectiveDates(book.completedDatesJson, book.finishedAtEpochMs)
+            dates.forEachIndexed { idx, ts ->
+                if (epochInYear(ts, year, zoneId)) {
+                    booksFinishedThisYear++
+                    if (idx > 0) bookRereadsThisYear++
+                }
+            }
         }
-        val moviesWatchedThisYear = movies.count { movie ->
-            movie.shelf == WatchShelf.WATCHED &&
-                epochInYear(movie.watchedAtEpochMs, year, zoneId)
+
+        var moviesWatchedThisYear = 0
+        var movieRewatchesThisYear = 0
+        for (movie in movies) {
+            if (movie.shelf != WatchShelf.WATCHED && movie.completedDatesJson.isNullOrBlank()) continue
+            val dates = CompletionHistoryHelper.effectiveDates(movie.completedDatesJson, movie.watchedAtEpochMs)
+            dates.forEachIndexed { idx, ts ->
+                if (epochInYear(ts, year, zoneId)) {
+                    moviesWatchedThisYear++
+                    if (idx > 0) movieRewatchesThisYear++
+                }
+            }
         }
-        val tvWatchedThisYear = tvShows.count { show ->
-            show.shelf == WatchShelf.WATCHED &&
-                epochInYear(show.watchedAtEpochMs, year, zoneId)
+
+        var tvWatchedThisYear = 0
+        var tvRewatchesThisYear = 0
+        for (show in tvShows) {
+            if (show.shelf != WatchShelf.WATCHED && show.completedDatesJson.isNullOrBlank()) continue
+            val dates = CompletionHistoryHelper.effectiveDates(show.completedDatesJson, show.watchedAtEpochMs)
+            dates.forEachIndexed { idx, ts ->
+                if (epochInYear(ts, year, zoneId)) {
+                    tvWatchedThisYear++
+                    if (idx > 0) tvRewatchesThisYear++
+                }
+            }
         }
 
         val allRatings = buildList {
@@ -90,6 +141,68 @@ object HomeStatsCalculator {
             ratedCount = allRatings.size,
             ratingBuckets = buckets,
             topGenres = topGenres,
+            bookRereadsThisYear = bookRereadsThisYear,
+            movieRewatchesThisYear = movieRewatchesThisYear,
+            tvRewatchesThisYear = tvRewatchesThisYear,
+        )
+    }
+
+    fun buildActivityTimeline(
+        books: List<BookEntity>,
+        watchItems: List<WatchItemEntity>,
+    ): List<ActivityEntry> {
+        val entries = mutableListOf<ActivityEntry>()
+
+        for (book in books) {
+            if (book.shelf != BookShelf.FINISHED && book.completedDatesJson.isNullOrBlank()) continue
+            val dates = CompletionHistoryHelper.effectiveDates(book.completedDatesJson, book.finishedAtEpochMs)
+            val subtitle = book.author.ifBlank { "Book" }
+            dates.forEachIndexed { idx, ts ->
+                entries.add(
+                    ActivityEntry(
+                        key = "book_${book.id}_${book.syncId}_${idx}_$ts",
+                        kind = ActivityKind.BOOK,
+                        itemId = book.id,
+                        title = book.title,
+                        subtitle = subtitle,
+                        artUrl = book.coverUrl,
+                        completedAtEpochMs = ts,
+                        occurrenceIndex = idx,
+                        totalCount = dates.size,
+                        personalRating = book.personalRating,
+                    ),
+                )
+            }
+        }
+
+        for (item in watchItems) {
+            if (item.shelf != WatchShelf.WATCHED && item.completedDatesJson.isNullOrBlank()) continue
+            val dates = CompletionHistoryHelper.effectiveDates(item.completedDatesJson, item.watchedAtEpochMs)
+            val kind = if (item.mediaType == MediaType.MOVIE) ActivityKind.MOVIE else ActivityKind.TV
+            val subtitle = listOfNotNull(item.releaseYear?.toString(), item.mediaType.displayName)
+                .joinToString(" · ")
+            dates.forEachIndexed { idx, ts ->
+                entries.add(
+                    ActivityEntry(
+                        key = "watch_${item.id}_${item.syncId}_${idx}_$ts",
+                        kind = kind,
+                        itemId = item.id,
+                        title = item.title,
+                        subtitle = subtitle,
+                        artUrl = item.posterUrl,
+                        completedAtEpochMs = ts,
+                        occurrenceIndex = idx,
+                        totalCount = dates.size,
+                        personalRating = item.personalRating,
+                    ),
+                )
+            }
+        }
+
+        return entries.sortedWith(
+            compareByDescending<ActivityEntry> { it.completedAtEpochMs }
+                .thenByDescending { it.occurrenceIndex }
+                .thenBy { it.title.lowercase(Locale.ROOT) },
         )
     }
 

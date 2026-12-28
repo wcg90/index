@@ -8,6 +8,7 @@ import com.index.app.data.local.WatchItemEntity
 import com.index.app.data.preferences.SettingsRepository
 import com.index.app.data.preferences.UserSettings
 import com.index.app.data.repository.IndexRepository
+import com.index.app.domain.model.CompletionHistoryHelper
 import com.index.app.domain.model.LibrarySearchMatcher
 import com.index.app.domain.model.MediaType
 import com.index.app.domain.model.TvProgressHelper
@@ -40,6 +41,7 @@ enum class WatchSort(val displayName: String) {
     IMDB_SCORE("IMDb"),
     RELEASE_YEAR("Year"),
     WATCHED_DATE("Watched"),
+    MOST_WATCHED("Most Watched"),
 }
 
 data class WatchUiState(
@@ -206,6 +208,16 @@ class WatchViewModel(
             compareByDescending<WatchItemEntity> { it.watchedAtEpochMs ?: -1L }
                 .thenBy { it.title.lowercase(Locale.ROOT) },
         )
+        WatchSort.MOST_WATCHED -> items.sortedWith(
+            compareByDescending<WatchItemEntity> {
+                CompletionHistoryHelper.completionCount(
+                    it.completedDatesJson,
+                    it.watchedAtEpochMs,
+                    isCompletedShelf = it.shelf == WatchShelf.WATCHED,
+                )
+            }.thenByDescending { it.watchedAtEpochMs ?: -1L }
+                .thenBy { it.title.lowercase(Locale.ROOT) },
+        )
     }
 
     fun selectShelf(shelf: WatchShelf?) {
@@ -363,7 +375,17 @@ class WatchViewModel(
             } else {
                 item.watchedAtEpochMs
             }
-            repository.saveWatchItem(item.copy(watchedAtEpochMs = watchedAt))
+            val datesJson = if (item.shelf == WatchShelf.WATCHED && watchedAt != null && item.completedDatesJson == null) {
+                CompletionHistoryHelper.encodeDates(listOf(watchedAt))
+            } else {
+                item.completedDatesJson
+            }
+            repository.saveWatchItem(
+                item.copy(
+                    watchedAtEpochMs = watchedAt,
+                    completedDatesJson = datesJson,
+                ),
+            )
             if (item.id == 0L) {
                 statusMessage.value = "Added ${item.title} to ${item.shelf.displayName}"
             }
@@ -391,12 +413,71 @@ class WatchViewModel(
 
     fun quickMoveShelf(item: WatchItemEntity, shelf: WatchShelf) {
         val now = System.currentTimeMillis()
+        val (datesJson, latestWatched) = if (shelf == WatchShelf.WATCHED && item.shelf != WatchShelf.WATCHED) {
+            CompletionHistoryHelper.recordCompletionIfNewDay(item.completedDatesJson, item.watchedAtEpochMs, now)
+        } else if (shelf == WatchShelf.WATCHED) {
+            item.completedDatesJson to (item.watchedAtEpochMs ?: now)
+        } else {
+            item.completedDatesJson to item.watchedAtEpochMs
+        }
         val updated = item.copy(
             shelf = shelf,
-            watchedAtEpochMs = if (shelf == WatchShelf.WATCHED) item.watchedAtEpochMs ?: now else item.watchedAtEpochMs,
+            watchedAtEpochMs = latestWatched,
+            completedDatesJson = datesJson,
         )
         saveItem(updated)
         statusMessage.value = "Moved ${item.title} to ${shelf.displayName}"
+    }
+
+    fun logRewatch(item: WatchItemEntity, dateEpochMs: Long = System.currentTimeMillis()) {
+        val (newJson, newLatest) = CompletionHistoryHelper.addCompletionDate(
+            existingJson = item.completedDatesJson,
+            existingPrimaryDate = item.watchedAtEpochMs,
+            newDateEpochMs = dateEpochMs,
+        )
+        val newCount = CompletionHistoryHelper.decodeDates(newJson).size
+        saveItem(
+            item.copy(
+                shelf = WatchShelf.WATCHED,
+                completedDatesJson = newJson,
+                watchedAtEpochMs = newLatest,
+            ),
+        )
+        statusMessage.value = if (newCount > 1) {
+            "Logged rewatch of ${item.title} (${newCount}×)"
+        } else {
+            "Logged watch date for ${item.title}"
+        }
+    }
+
+    fun startRewatch(item: WatchItemEntity) {
+        val preservedJson = CompletionHistoryHelper.encodeDates(
+            CompletionHistoryHelper.effectiveDates(item.completedDatesJson, item.watchedAtEpochMs),
+        )
+        saveItem(
+            item.copy(
+                shelf = WatchShelf.WATCHING,
+                currentSeason = if (item.mediaType == MediaType.TV) 1 else item.currentSeason,
+                currentEpisode = if (item.mediaType == MediaType.TV) 0 else item.currentEpisode,
+                completedDatesJson = preservedJson,
+            ),
+        )
+        statusMessage.value = "Started rewatching ${item.title}"
+    }
+
+    fun removeCompletedDate(item: WatchItemEntity, indexInAscendingList: Int) {
+        val (newJson, newLatest) = CompletionHistoryHelper.removeCompletionDateAt(
+            existingJson = item.completedDatesJson,
+            existingPrimaryDate = item.watchedAtEpochMs,
+            indexInAscendingList = indexInAscendingList,
+        )
+        saveItem(
+            item.copy(
+                completedDatesJson = newJson,
+                watchedAtEpochMs = newLatest,
+            ),
+        )
+        statusMessage.value = "Removed date from ${item.title}"
     }
 
     fun toggleGoogleTv(item: WatchItemEntity) {

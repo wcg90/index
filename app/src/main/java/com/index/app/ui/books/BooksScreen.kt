@@ -99,6 +99,7 @@ import com.index.app.data.repository.IndexRepository
 import com.index.app.domain.model.BookFormat
 import com.index.app.domain.model.BookSearchResult
 import com.index.app.domain.model.BookShelf
+import com.index.app.domain.model.CompletionHistoryHelper
 import com.index.app.domain.model.ConfiguredLibbyLibrary
 import com.index.app.domain.model.LibrarySearchMatcher
 import java.util.Locale
@@ -221,6 +222,9 @@ fun BooksScreen(
                 authorBookCount = authorBookCounts[BooksViewModel.normalizeAuthorKey(selectedBook.author)] ?: 0,
                 onToggleFollowAuthor = viewModel::toggleFollowAuthor,
                 onFilterByAuthor = filterByAuthor,
+                onLogReread = { dateMs -> viewModel.logReread(selectedBook, dateMs) },
+                onStartReread = { viewModel.startReread(selectedBook) },
+                onRemoveCompletedDate = { idx -> viewModel.removeCompletedDate(selectedBook, idx) },
             )
             SnackbarHost(
                 hostState = snackbarHostState,
@@ -853,6 +857,9 @@ fun BooksScreen(
                                 authorBookCount = authorBookCounts[BooksViewModel.normalizeAuthorKey(selectedBook.author)] ?: 0,
                                 onToggleFollowAuthor = viewModel::toggleFollowAuthor,
                                 onFilterByAuthor = filterByAuthor,
+                                onLogReread = { dateMs -> viewModel.logReread(selectedBook, dateMs) },
+                                onStartReread = { viewModel.startReread(selectedBook) },
+                                onRemoveCompletedDate = { idx -> viewModel.removeCompletedDate(selectedBook, idx) },
                             )
                         } else {
                             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -901,6 +908,9 @@ private fun BookGridTile(
     isAuthorFollowed: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val readCount = remember(book.completedDatesJson, book.finishedAtEpochMs) {
+        CompletionHistoryHelper.effectiveDates(book.completedDatesJson, book.finishedAtEpochMs).size
+    }
     ElevatedCard(
         modifier = Modifier
             .fillMaxWidth()
@@ -929,6 +939,23 @@ private fun BookGridTile(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(32.dp),
                     )
+                }
+                if (readCount > 1) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.94f),
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(6.dp),
+                    ) {
+                        Text(
+                            text = "${readCount}×",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                        )
+                    }
                 }
                 book.personalRating?.let { rating ->
                     Surface(
@@ -1337,6 +1364,9 @@ private fun BookCard(
     onFilterByAuthor: (String) -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    val readCount = remember(book.completedDatesJson, book.finishedAtEpochMs) {
+        CompletionHistoryHelper.effectiveDates(book.completedDatesJson, book.finishedAtEpochMs).size
+    }
 
     ElevatedCard(
         colors = if (isSelected) {
@@ -1489,6 +1519,13 @@ private fun BookCard(
                             container = MaterialTheme.colorScheme.primaryContainer,
                             content = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
+                        if (readCount > 1) {
+                            SmallBadge(
+                                text = "${readCount}×",
+                                container = MaterialTheme.colorScheme.tertiaryContainer,
+                                content = MaterialTheme.colorScheme.onTertiaryContainer,
+                            )
+                        }
                         SmallBadge(
                             text = book.preferredFormat.displayName,
                             container = MaterialTheme.colorScheme.surfaceVariant,

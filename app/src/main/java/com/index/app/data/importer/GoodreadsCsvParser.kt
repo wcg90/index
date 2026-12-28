@@ -2,6 +2,7 @@ package com.index.app.data.importer
 
 import com.index.app.data.local.BookEntity
 import com.index.app.domain.model.BookShelf
+import com.index.app.domain.model.CompletionHistoryHelper
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -49,6 +50,7 @@ object GoodreadsCsvParser {
                 notes = notes,
                 addedAtEpochMs = addedAtMs,
                 finishedAtEpochMs = finishedAtMs,
+                completedDatesJson = finishedAtMs?.let { CompletionHistoryHelper.encodeDates(listOf(it)) },
             )
         }
     }
