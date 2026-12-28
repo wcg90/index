@@ -15,8 +15,11 @@ import com.index.app.data.sync.RemoteFetchResult
 import com.index.app.data.sync.RemoteSnapshotFile
 import com.index.app.data.sync.RemoteUploadResult
 import com.index.app.data.sync.SyncBook
+import com.index.app.data.sync.SyncFollowedAuthor
 import com.index.app.data.sync.SyncOutcome
 import com.index.app.data.sync.SyncReason
+import com.index.app.data.sync.SyncWatchItem
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -38,9 +41,13 @@ class CloudSyncManagerTest {
         var snapshot: CloudSyncSnapshot = CloudSyncSnapshot(deviceId = "phone"),
     ) : CloudSyncLocalStore {
         var appliedCount = 0
+        var onBuildSnapshot: (() -> Unit)? = null
 
         override suspend fun getSettings(): UserSettings = settings
-        override suspend fun buildLocalSnapshot(): CloudSyncSnapshot = snapshot
+        override suspend fun buildLocalSnapshot(): CloudSyncSnapshot {
+            onBuildSnapshot?.invoke()
+            return snapshot
+        }
         override suspend fun applyMergedLocal(
             mergeResult: CloudSyncMergeResult,
             applyApiKeys: Boolean,
@@ -74,6 +81,7 @@ class CloudSyncManagerTest {
             timestampMillis: Long,
             remoteFileId: String?,
             headRevisionId: String?,
+            summary: String?,
         ) {
             settings = settings.copy(
                 cloudSyncLastSyncedAt = timestampMillis,
@@ -82,6 +90,7 @@ class CloudSyncManagerTest {
                 cloudSyncLastError = null,
                 cloudSyncRemoteFileId = remoteFileId ?: settings.cloudSyncRemoteFileId,
                 cloudSyncLastHeadRevisionId = headRevisionId ?: settings.cloudSyncLastHeadRevisionId,
+                cloudSyncLastSummary = summary ?: settings.cloudSyncLastSummary,
             )
         }
 
@@ -109,6 +118,7 @@ class CloudSyncManagerTest {
         var lastUploaded: CloudSyncSnapshot? = null
         var fetchCalls = 0
         var uploadCalls = 0
+        var onUpload: ((CloudSyncSnapshot) -> Unit)? = null
 
         override suspend fun fetchSnapshot(accessToken: String, cachedFileId: String?): RemoteFetchResult {
             fetchCalls++
@@ -123,6 +133,7 @@ class CloudSyncManagerTest {
         ): RemoteUploadResult {
             uploadCalls++
             lastUploaded = snapshot
+            onUpload?.invoke(snapshot)
             return if (uploadQueue.isNotEmpty()) {
                 uploadQueue.removeFirst()
             } else {
@@ -280,5 +291,173 @@ class CloudSyncManagerTest {
         runCurrent()
         assertEquals(1, remote.fetchCalls)
         assertEquals(2, scheduler.pendingEnqueuedCount)
+    }
+
+    @Test
+    fun inFlightLocalEditDuringUploadRemergesWithoutClobberingLocalData() = runTest {
+        val local = FakeLocalStore(
+            snapshot = CloudSyncSnapshot(
+                deviceId = "phone",
+                books = listOf(SyncBook(syncId = "b-local-1", updatedAtEpochMs = 1000L, title = "Dune")),
+            ),
+        )
+        val remote = FakeRemoteStore().apply {
+            fetchQueue.add(
+                RemoteFetchResult.Found(
+                    RemoteSnapshotFile(
+                        fileId = "file-1",
+                        headRevisionId = "rev-1",
+                        modifiedTime = null,
+                        snapshot = CloudSyncSnapshot(
+                            deviceId = "tablet",
+                            books = listOf(SyncBook(syncId = "b-remote-1", updatedAtEpochMs = 2000L, title = "Piranesi")),
+                        ),
+                    ),
+                ),
+            )
+            uploadQueue.add(RemoteUploadResult.Success("file-1", "rev-2"))
+            uploadQueue.add(RemoteUploadResult.Success("file-1", "rev-3"))
+        }
+        val scheduler = FakeScheduler()
+        val managerScope = TestScope(testScheduler)
+        val manager = CloudSyncManager(local, FakeAuthProvider(), remote, scheduler, managerScope, clock = { 5000L })
+
+        var triggered = false
+        remote.onUpload = { uploadedSnapshot ->
+            if (!triggered) {
+                triggered = true
+                local.snapshot = local.snapshot.copy(
+                    books = local.snapshot.books + SyncBook(
+                        syncId = "b-local-2",
+                        updatedAtEpochMs = 3000L,
+                        title = "Exhalation",
+                    ),
+                )
+                manager.onLocalChange()
+                remote.fetchQueue.add(
+                    RemoteFetchResult.Found(
+                        RemoteSnapshotFile(
+                            fileId = "file-1",
+                            headRevisionId = "rev-2",
+                            modifiedTime = null,
+                            snapshot = uploadedSnapshot,
+                        ),
+                    ),
+                )
+            }
+        }
+
+        val outcome = manager.syncNow(SyncReason.MANUAL)
+        managerScope.cancel()
+        assertTrue(outcome is SyncOutcome.Success)
+        assertEquals(2, remote.fetchCalls)
+        assertEquals(2, remote.uploadCalls)
+        assertEquals(1, local.appliedCount)
+        assertEquals(setOf("b-local-1", "b-local-2", "b-remote-1"), local.snapshot.books.map { it.syncId }.toSet())
+        assertEquals(setOf("b-local-1", "b-local-2", "b-remote-1"), remote.lastUploaded!!.books.map { it.syncId }.toSet())
+    }
+
+    @Test
+    fun repeatedInFlightEditsExhaustingRetriesPreserveLocalDataAndEnqueueRetry() = runTest {
+        val local = FakeLocalStore(
+            snapshot = CloudSyncSnapshot(
+                deviceId = "phone",
+                books = listOf(SyncBook(syncId = "b-local-1", updatedAtEpochMs = 1000L, title = "Dune")),
+            ),
+        )
+        val remote = FakeRemoteStore().apply {
+            repeat(CloudSyncManager.MAX_CONFLICT_RETRIES) { i ->
+                fetchQueue.add(
+                    RemoteFetchResult.Found(
+                        RemoteSnapshotFile(
+                            fileId = "file-1",
+                            headRevisionId = "rev-${i + 1}",
+                            modifiedTime = null,
+                            snapshot = CloudSyncSnapshot(
+                                deviceId = "tablet",
+                                books = listOf(SyncBook(syncId = "b-remote-1", updatedAtEpochMs = 2000L, title = "Piranesi")),
+                            ),
+                        ),
+                    ),
+                )
+            }
+        }
+        val scheduler = FakeScheduler()
+        val managerScope = TestScope(testScheduler)
+        val manager = CloudSyncManager(local, FakeAuthProvider(), remote, scheduler, managerScope, clock = { 5000L })
+
+        var remainingEdits = CloudSyncManager.MAX_CONFLICT_RETRIES
+        local.onBuildSnapshot = {
+            if (remainingEdits > 0) {
+                remainingEdits--
+                manager.onLocalChange()
+            }
+        }
+
+        val outcome = manager.syncNow(SyncReason.MANUAL)
+        managerScope.cancel()
+        assertTrue(outcome is SyncOutcome.RetryableError)
+        assertEquals(0, local.appliedCount)
+        assertTrue(local.settings.cloudSyncPendingPush)
+        assertTrue(scheduler.pendingEnqueuedCount >= 1)
+    }
+
+    @Test
+    fun recordsLastSyncSummaryWithActiveCountsExcludingTombstones() = runTest {
+        val local = FakeLocalStore(
+            snapshot = CloudSyncSnapshot(deviceId = "phone"),
+        )
+        val remote = FakeRemoteStore().apply {
+            fetchQueue.add(
+                RemoteFetchResult.Found(
+                    RemoteSnapshotFile(
+                        fileId = "file-1",
+                        headRevisionId = "rev-1",
+                        modifiedTime = null,
+                        snapshot = CloudSyncSnapshot(
+                            deviceId = "tablet",
+                            books = listOf(
+                                SyncBook(syncId = "b-active", updatedAtEpochMs = 2000L, title = "Piranesi"),
+                                SyncBook(
+                                    syncId = "b-deleted",
+                                    updatedAtEpochMs = 4000L,
+                                    deletedAtEpochMs = 4000L,
+                                    title = "Removed Book",
+                                ),
+                            ),
+                            watchItems = listOf(
+                                SyncWatchItem(
+                                    syncId = "w-1",
+                                    updatedAtEpochMs = 2000L,
+                                    mediaType = "MOVIE",
+                                    title = "Dune: Part Two",
+                                ),
+                                SyncWatchItem(
+                                    syncId = "w-2",
+                                    updatedAtEpochMs = 2100L,
+                                    mediaType = "TV",
+                                    title = "Severance",
+                                ),
+                            ),
+                            followedAuthors = listOf(
+                                SyncFollowedAuthor(
+                                    syncId = "a-1",
+                                    updatedAtEpochMs = 2200L,
+                                    name = "Ted Chiang",
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+        }
+        val scheduler = FakeScheduler()
+        val manager = CloudSyncManager(local, FakeAuthProvider(), remote, scheduler, TestScope(testScheduler), clock = { 5000L })
+
+        val outcome = manager.syncNow(SyncReason.MANUAL)
+        assertTrue(outcome is SyncOutcome.Success)
+        val success = outcome as SyncOutcome.Success
+        assertEquals("Pulled from Drive · 1 book, 2 movies/TV, 1 author", local.settings.cloudSyncLastSummary)
+        assertEquals("Pulled latest changes from Google Drive (1 book, 2 movies/TV, 1 author).", success.message)
     }
 }

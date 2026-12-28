@@ -60,6 +60,7 @@ data class UserSettings(
     val cloudSyncRemoteFileId: String? = null,
     val cloudSyncLastHeadRevisionId: String? = null,
     val cloudSyncPendingPush: Boolean = false,
+    val cloudSyncLastSummary: String? = null,
 ) {
     val hasAutoBackupTarget: Boolean
         get() = !autoBackupUri.isNullOrBlank()
@@ -114,6 +115,7 @@ class SettingsRepository(
         val CLOUD_SYNC_REMOTE_FILE_ID = stringPreferencesKey("cloud_sync_remote_file_id")
         val CLOUD_SYNC_LAST_HEAD_REVISION_ID = stringPreferencesKey("cloud_sync_last_head_revision_id")
         val CLOUD_SYNC_PENDING_PUSH = booleanPreferencesKey("cloud_sync_pending_push")
+        val CLOUD_SYNC_LAST_SUMMARY = stringPreferencesKey("cloud_sync_last_summary")
         val CLOUD_SYNC_DEVICE_ID = stringPreferencesKey("cloud_sync_device_id")
         val PORTABLE_PREF_TIMESTAMPS_JSON = stringPreferencesKey("portable_pref_timestamps_json")
     }
@@ -197,6 +199,7 @@ class SettingsRepository(
             cloudSyncRemoteFileId = prefs[Keys.CLOUD_SYNC_REMOTE_FILE_ID],
             cloudSyncLastHeadRevisionId = prefs[Keys.CLOUD_SYNC_LAST_HEAD_REVISION_ID],
             cloudSyncPendingPush = prefs[Keys.CLOUD_SYNC_PENDING_PUSH] ?: false,
+            cloudSyncLastSummary = prefs[Keys.CLOUD_SYNC_LAST_SUMMARY],
         )
     }
 
@@ -651,6 +654,7 @@ class SettingsRepository(
             prefs[Keys.CLOUD_SYNC_NEEDS_REAUTH] = false
             prefs.remove(Keys.CLOUD_SYNC_REMOTE_FILE_ID)
             prefs.remove(Keys.CLOUD_SYNC_LAST_HEAD_REVISION_ID)
+            prefs.remove(Keys.CLOUD_SYNC_LAST_SUMMARY)
             prefs[Keys.CLOUD_SYNC_PENDING_PUSH] = false
         }
     }
@@ -665,6 +669,7 @@ class SettingsRepository(
         timestampMillis: Long,
         remoteFileId: String?,
         headRevisionId: String?,
+        summary: String? = null,
     ) {
         context.indexDataStore.edit { prefs ->
             prefs[Keys.CLOUD_SYNC_LAST_SYNCED_AT] = timestampMillis
@@ -673,6 +678,7 @@ class SettingsRepository(
             prefs.remove(Keys.CLOUD_SYNC_LAST_ERROR)
             if (!remoteFileId.isNullOrBlank()) prefs[Keys.CLOUD_SYNC_REMOTE_FILE_ID] = remoteFileId
             if (!headRevisionId.isNullOrBlank()) prefs[Keys.CLOUD_SYNC_LAST_HEAD_REVISION_ID] = headRevisionId
+            if (!summary.isNullOrBlank()) prefs[Keys.CLOUD_SYNC_LAST_SUMMARY] = summary
         }
     }
 

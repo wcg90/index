@@ -246,15 +246,17 @@ fun SettingsScreen(
                     }
                 }
 
+                val lastSyncedFormatted = settings.cloudSyncLastSyncedAt?.let { ts ->
+                    Instant.ofEpochMilli(ts)
+                        .atZone(ZoneId.systemDefault())
+                        .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+                }
                 val statusText = when {
                     state.isCloudSyncing -> "Syncing with Google Drive…"
+                    settings.cloudSyncPendingPush && lastSyncedFormatted != null ->
+                        "Local changes waiting to upload · Last synced: $lastSyncedFormatted"
                     settings.cloudSyncPendingPush -> "Local changes waiting to upload"
-                    settings.cloudSyncLastSyncedAt != null -> {
-                        val formatted = Instant.ofEpochMilli(settings.cloudSyncLastSyncedAt)
-                            .atZone(ZoneId.systemDefault())
-                            .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
-                        "Last synced: $formatted"
-                    }
+                    lastSyncedFormatted != null -> "Last synced: $lastSyncedFormatted"
                     else -> "Not synced yet"
                 }
                 Text(
@@ -262,6 +264,13 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                settings.cloudSyncLastSummary?.takeIf { it.isNotBlank() }?.let { summary ->
+                    Text(
+                        text = summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 settings.cloudSyncLastError?.let { err ->
                     Text(
                         text = err,

@@ -65,6 +65,7 @@ interface CloudSyncLocalStore {
         timestampMillis: Long,
         remoteFileId: String?,
         headRevisionId: String?,
+        summary: String? = null,
     )
     suspend fun recordCloudSyncError(message: String, needsReauth: Boolean)
 }
@@ -133,7 +134,8 @@ class IndexCloudSyncLocalStore(
         timestampMillis: Long,
         remoteFileId: String?,
         headRevisionId: String?,
-    ) = settingsRepository.recordCloudSyncSuccess(timestampMillis, remoteFileId, headRevisionId)
+        summary: String?,
+    ) = settingsRepository.recordCloudSyncSuccess(timestampMillis, remoteFileId, headRevisionId, summary)
 
     override suspend fun recordCloudSyncError(message: String, needsReauth: Boolean) =
         settingsRepository.recordCloudSyncError(message, needsReauth)
@@ -282,10 +284,10 @@ class CloudSyncManager(
 
             var cachedFileId = settings.cloudSyncRemoteFileId
             var attempts = 0
+            var everUploaded = false
             while (attempts < MAX_CONFLICT_RETRIES) {
                 attempts++
                 val now = clock()
-                val editVersionAtStart = localEditVersion.get()
 
                 val remoteFile = when (val fetch = remoteStore.fetchSnapshot(accessToken, cachedFileId)) {
                     is RemoteFetchResult.Found -> {
@@ -308,6 +310,7 @@ class CloudSyncManager(
                     }
                 }
 
+                val editVersionBeforeSnapshot = localEditVersion.get()
                 val localSnapshot = localStore.buildLocalSnapshot()
                 val mergeResult = CloudSyncMergeEngine.merge(
                     local = localSnapshot,
@@ -331,6 +334,8 @@ class CloudSyncManager(
                         is RemoteUploadResult.Success -> {
                             finalFileId = upload.fileId
                             finalHeadRev = upload.headRevisionId
+                            cachedFileId = upload.fileId
+                            everUploaded = true
                         }
                         is RemoteUploadResult.Conflict -> {
                             // Another device wrote concurrently; re-fetch and re-merge.
@@ -349,6 +354,18 @@ class CloudSyncManager(
                     }
                 }
 
+                val editedBeforeApply = localEditVersion.get() != editVersionBeforeSnapshot
+                if (editedBeforeApply && mergeResult.localChanged) {
+                    if (attempts < MAX_CONFLICT_RETRIES) {
+                        continue
+                    }
+                    val deferMsg = "Local changes occurred during sync; retrying shortly."
+                    localStore.markCloudSyncPendingPush(true)
+                    localStore.recordCloudSyncError(deferMsg, needsReauth = false)
+                    scheduler.enqueuePendingSync()
+                    return@withLock SyncOutcome.RetryableError(deferMsg)
+                }
+
                 if (mergeResult.localChanged) {
                     localStore.applyMergedLocal(
                         mergeResult = mergeResult,
@@ -357,11 +374,23 @@ class CloudSyncManager(
                     )
                 }
 
-                val editedDuringSync = localEditVersion.get() != editVersionAtStart
+                val editedDuringSync = localEditVersion.get() != editVersionBeforeSnapshot
+                val finalRemoteChanged = everUploaded || mergeResult.remoteChanged
+                val activeBooks = mergeResult.mergedRemoteSnapshot.books.count { it.deletedAtEpochMs == null }
+                val activeWatchItems = mergeResult.mergedRemoteSnapshot.watchItems.count { it.deletedAtEpochMs == null }
+                val activeAuthors = mergeResult.mergedRemoteSnapshot.followedAuthors.count { it.deletedAtEpochMs == null }
+                val summary = formatSyncSummary(
+                    localChanged = mergeResult.localChanged,
+                    remoteChanged = finalRemoteChanged,
+                    activeBooks = activeBooks,
+                    activeWatchItems = activeWatchItems,
+                    activeAuthors = activeAuthors,
+                )
                 localStore.recordCloudSyncSuccess(
                     timestampMillis = now,
                     remoteFileId = finalFileId,
                     headRevisionId = finalHeadRev,
+                    summary = summary,
                 )
                 if (editedDuringSync) {
                     localStore.markCloudSyncPendingPush(true)
@@ -370,15 +399,17 @@ class CloudSyncManager(
                     scheduler.cancelPendingSync()
                 }
 
-                val msg = when {
-                    mergeResult.localChanged && mergeResult.remoteChanged -> "Synced changes both ways."
-                    mergeResult.localChanged -> "Pulled latest changes from Google Drive."
-                    mergeResult.remoteChanged -> "Uploaded local changes to Google Drive."
-                    else -> "Already up to date."
+                val countsText = formatSyncedCounts(activeBooks, activeWatchItems, activeAuthors)
+                val baseMsg = when {
+                    mergeResult.localChanged && finalRemoteChanged -> "Synced changes both ways"
+                    mergeResult.localChanged -> "Pulled latest changes from Google Drive"
+                    finalRemoteChanged -> "Uploaded local changes to Google Drive"
+                    else -> "Already up to date"
                 }
+                val msg = "$baseMsg ($countsText)."
                 return@withLock SyncOutcome.Success(
                     localChanged = mergeResult.localChanged,
-                    remoteChanged = mergeResult.remoteChanged,
+                    remoteChanged = finalRemoteChanged,
                     message = msg,
                 )
             }
@@ -397,5 +428,31 @@ class CloudSyncManager(
         const val FOREGROUND_THROTTLE_MS = 5L * 60L * 1000L
         const val EDIT_DEBOUNCE_MS = 5_000L
         const val MAX_CONFLICT_RETRIES = 3
+
+        internal fun formatSyncedCounts(
+            activeBooks: Int,
+            activeWatchItems: Int,
+            activeAuthors: Int,
+        ): String {
+            val bookLabel = if (activeBooks == 1) "book" else "books"
+            val authorLabel = if (activeAuthors == 1) "author" else "authors"
+            return "$activeBooks $bookLabel, $activeWatchItems movies/TV, $activeAuthors $authorLabel"
+        }
+
+        internal fun formatSyncSummary(
+            localChanged: Boolean,
+            remoteChanged: Boolean,
+            activeBooks: Int,
+            activeWatchItems: Int,
+            activeAuthors: Int,
+        ): String {
+            val direction = when {
+                localChanged && remoteChanged -> "Synced both ways"
+                localChanged -> "Pulled from Drive"
+                remoteChanged -> "Uploaded to Drive"
+                else -> "Up to date"
+            }
+            return "$direction · ${formatSyncedCounts(activeBooks, activeWatchItems, activeAuthors)}"
+        }
     }
 }
