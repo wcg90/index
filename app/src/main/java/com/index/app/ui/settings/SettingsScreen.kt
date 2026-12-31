@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -87,6 +88,8 @@ fun SettingsScreen(
     var letterboxdUsername by rememberSaveable { mutableStateOf(settings.letterboxdUsername) }
     var newLibName by rememberSaveable { mutableStateOf("") }
     var newLibKey by rememberSaveable { mutableStateOf("") }
+    var showExportDialog by rememberSaveable { mutableStateOf(false) }
+    var includeApiKeysInExport by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(settings.tmdbApiKey) {
         if (tmdbState.text.toString() != settings.tmdbApiKey) {
@@ -140,7 +143,8 @@ fun SettingsScreen(
     val backupExportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
-        uri?.let { viewModel.exportBackup(it) }
+        uri?.let { viewModel.exportBackup(it, includeApiKeys = includeApiKeysInExport) }
+        includeApiKeysInExport = false
     }
     val backupRestoreLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -629,7 +633,8 @@ fun SettingsScreen(
             ) {
                 OutlinedButton(
                     onClick = {
-                        backupExportLauncher.launch(SafBackupManager.defaultManualExportFilename())
+                        includeApiKeysInExport = false
+                        showExportDialog = true
                     },
                     modifier = Modifier.weight(1f),
                 ) {
@@ -704,6 +709,55 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.error,
                 )
             }
+        }
+        if (showExportDialog) {
+            AlertDialog(
+                onDismissRequest = { showExportDialog = false },
+                title = { Text("Export JSON Backup") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Choose what to include in the exported JSON file.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = includeApiKeysInExport,
+                                onCheckedChange = { includeApiKeysInExport = it },
+                            )
+                            Text(
+                                text = "Include API keys & tokens (plaintext)",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                        if (includeApiKeysInExport) {
+                            Text(
+                                text = "Warning: TMDB, OMDb, and Hardcover keys will be saved unencrypted. Keep this file private.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showExportDialog = false
+                            backupExportLauncher.launch(SafBackupManager.defaultManualExportFilename())
+                        },
+                    ) {
+                        Text("Choose File")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showExportDialog = false }) {
+                        Text("Cancel")
+                    }
+                },
+            )
         }
     }
 

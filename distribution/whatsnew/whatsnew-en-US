@@ -1,2 +1,1 @@
-- Cloud Sync now shows a persisted last-sync summary with direction and active book, movie/TV, and followed author counts, and keeps the last synced timestamp visible while local changes wait to upload.
-- Prevented a rare sync race where edits made while a Google Drive sync was in flight could be overwritten by a stale merge.
+- Makes exporting API keys & tokens in JSON backups opt-in (off by default) with a clear plaintext warning before saving.

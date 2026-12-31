@@ -464,13 +464,14 @@ class SettingsViewModel(
         }
     }
 
-    fun exportBackup(uri: Uri) {
+    fun exportBackup(uri: Uri, includeApiKeys: Boolean = false) {
         viewModelScope.launch {
             setBusy(true, "Exporting backup JSON…")
-            safBackupManager.exportToUri(uri).fold(
+            safBackupManager.exportToUri(uri, includeApiKeys = includeApiKeys).fold(
                 onSuccess = { result ->
                     settingsRepository.recordAutoBackupSuccess(System.currentTimeMillis())
-                    showDialog("Backup Exported", "Saved ${result.totalItems} items to backup JSON.")
+                    val keyNote = if (includeApiKeys) " (including API keys & tokens)" else " (API keys & tokens omitted)"
+                    showDialog("Backup Exported", "Saved ${result.totalItems} items to backup JSON$keyNote.")
                 },
                 onFailure = { err ->
                     showDialog("Backup Failed", err.message ?: "Unknown error")

@@ -77,7 +77,10 @@ class SafBackupManager(
             ?: DEFAULT_AUTO_BACKUP_FILENAME
     }
 
-    suspend fun exportToUri(uri: Uri): Result<ExportResult> = withContext(Dispatchers.IO) {
+    suspend fun exportToUri(
+        uri: Uri,
+        includeApiKeys: Boolean = false,
+    ): Result<ExportResult> = withContext(Dispatchers.IO) {
         runCatching {
             val exportedAtUtc = Instant.now().toString()
             val backupPrefs = settingsRepository?.getSnapshot()?.let { s ->
@@ -90,9 +93,9 @@ class SafBackupManager(
                     yearlyTvGoal = s.yearlyTvGoal,
                     useDynamicColor = s.useDynamicColor,
                     useGridView = s.useGridView,
-                    tmdbApiKey = s.tmdbApiKey.ifBlank { null },
-                    omdbApiKey = s.omdbApiKey.ifBlank { null },
-                    hardcoverToken = s.hardcoverToken.ifBlank { null },
+                    tmdbApiKey = if (includeApiKeys) s.tmdbApiKey.ifBlank { null } else null,
+                    omdbApiKey = if (includeApiKeys) s.omdbApiKey.ifBlank { null } else null,
+                    hardcoverToken = if (includeApiKeys) s.hardcoverToken.ifBlank { null } else null,
                     hardcoverAutoSync = s.hardcoverAutoSync,
                     letterboxdUsername = s.letterboxdUsername.ifBlank { null },
                     radarAlertsEnabled = s.radarAlertsEnabled,
