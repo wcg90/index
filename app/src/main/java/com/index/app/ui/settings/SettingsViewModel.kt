@@ -9,6 +9,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.index.app.IndexAppContainer
+import com.index.app.data.ai.GeminiAiRepository
+import com.index.app.data.ai.GeminiApiKeyStore
+import com.index.app.data.ai.GeminiModelOption
 import com.index.app.data.backup.DailyAutoBackupScheduler
 import com.index.app.data.backup.SafBackupManager
 import com.index.app.data.importer.GoodreadsCsvParser
@@ -41,6 +44,9 @@ data class SettingsUiState(
     val dialogMessage: String? = null,
     val pendingDedupeMessage: String? = null,
     val pendingWatchDedupeMessage: String? = null,
+    val hasGeminiApiKey: Boolean = false,
+    val geminiKeyMessage: String? = null,
+    val geminiKeyError: String? = null,
 )
 
 class SettingsViewModel(
@@ -50,6 +56,8 @@ class SettingsViewModel(
     private val dailyAutoBackupScheduler: DailyAutoBackupScheduler,
     private val radarSyncScheduler: RadarSyncScheduler,
     private val cloudSyncManager: CloudSyncManager,
+    private val geminiApiKeyStore: GeminiApiKeyStore? = null,
+    private val aiRepository: GeminiAiRepository? = null,
 ) : ViewModel() {
 
     private val isBusy = MutableStateFlow(false)
@@ -58,16 +66,30 @@ class SettingsViewModel(
     private val dialogMessage = MutableStateFlow<String?>(null)
     private val pendingDedupeMessage = MutableStateFlow<String?>(null)
     private val pendingWatchDedupeMessage = MutableStateFlow<String?>(null)
+    private val geminiKeyMessage = MutableStateFlow<String?>(null)
+    private val geminiKeyError = MutableStateFlow<String?>(null)
+    private val fallbackHasGeminiKey = MutableStateFlow(false)
     private val _pendingAuthConsentIntent = MutableStateFlow<IntentSender?>(null)
     val pendingAuthConsentIntent: StateFlow<IntentSender?> = _pendingAuthConsentIntent.asStateFlow()
+
+    private val geminiStateFlow = combine(
+        geminiApiKeyStore?.hasKeyFlow ?: fallbackHasGeminiKey,
+        geminiKeyMessage,
+        geminiKeyError,
+    ) { hasKey, msg, err -> Triple(hasKey, msg, err) }
 
     val uiState: StateFlow<SettingsUiState> = combine(
         settingsRepository.settingsFlow,
         combine(isBusy, cloudSyncManager.isSyncing) { b, c -> b to c },
         busyLabel,
         combine(dialogTitle, dialogMessage) { t, m -> t to m },
-        combine(pendingDedupeMessage, pendingWatchDedupeMessage) { b, w -> b to w },
-    ) { settings, busyPair, label, dialog, dedupePair ->
+        combine(
+            combine(pendingDedupeMessage, pendingWatchDedupeMessage) { b, w -> b to w },
+            geminiStateFlow,
+        ) { dedupe, gemini -> dedupe to gemini },
+    ) { settings, busyPair, label, dialog, tail ->
+        val dedupePair = tail.first
+        val gemini = tail.second
         SettingsUiState(
             settings = settings,
             isBusy = busyPair.first,
@@ -77,6 +99,9 @@ class SettingsViewModel(
             dialogMessage = dialog.second,
             pendingDedupeMessage = dedupePair.first,
             pendingWatchDedupeMessage = dedupePair.second,
+            hasGeminiApiKey = gemini.first,
+            geminiKeyMessage = gemini.second,
+            geminiKeyError = gemini.third,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
 
@@ -620,6 +645,44 @@ class SettingsViewModel(
         }
     }
 
+    fun saveGeminiApiKey(rawKey: String) {
+        val store = geminiApiKeyStore ?: return
+        val trimmed = rawKey.trim()
+        if (trimmed.isEmpty()) {
+            geminiKeyError.value = "Enter a valid Gemini API key."
+            geminiKeyMessage.value = null
+            return
+        }
+        val ok = store.saveKey(trimmed)
+        if (ok) {
+            geminiKeyError.value = null
+            geminiKeyMessage.value = "Saved encrypted on this device."
+        } else {
+            geminiKeyMessage.value = null
+            geminiKeyError.value = "Could not store key in Android Keystore."
+        }
+    }
+
+    fun clearGeminiApiKey() {
+        geminiApiKeyStore?.clearKey()
+        geminiKeyError.value = null
+        geminiKeyMessage.value = "Gemini API key removed."
+    }
+
+    fun setGeminiModel(model: GeminiModelOption) {
+        viewModelScope.launch {
+            settingsRepository.setGeminiModel(model)
+        }
+    }
+
+    fun clearAiCache() {
+        viewModelScope.launch {
+            aiRepository?.clearAllCache()
+            geminiKeyError.value = null
+            geminiKeyMessage.value = "Local AI cache cleared."
+        }
+    }
+
     private fun setBusy(busy: Boolean, label: String?) {
         isBusy.value = busy
         busyLabel.value = label
@@ -641,6 +704,8 @@ class SettingsViewModel(
                     dailyAutoBackupScheduler = container.dailyAutoBackupScheduler,
                     radarSyncScheduler = container.radarSyncScheduler,
                     cloudSyncManager = container.cloudSyncManager,
+                    geminiApiKeyStore = container.geminiApiKeyStore,
+                    aiRepository = container.aiRepository,
                 ) as T
             }
     }

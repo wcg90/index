@@ -1,1 +1,4 @@
-- Makes exporting API keys & tokens in JSON backups opt-in (off by default) with a clear plaintext warning before saving.
+- Adds optional BYOK Gemini AI features in Settings (device-local encrypted key & model picker, excluded from backups/sync).
+- Upgrades Ask Gemini with in-app Discover recommendations (1-tap Add to Shelf + Taste Profile) and Decide Tonight backlog picker (1-tap Start Reading/Watching).
+- Adds Photo-to-Library Capture (camera, photo picker, and image Share Sheet) to batch-add titles from shelves or screenshots.
+- Adds spoiler-free "Previously On..." Catch-Up Briefs on Book and TV detail screens.

@@ -15,8 +15,9 @@ import java.util.UUID
         WatchItemEntity::class,
         FollowedAuthorEntity::class,
         RadarAlertEntity::class,
+        AiCacheEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 @TypeConverters(IndexTypeConverters::class)
@@ -25,6 +26,7 @@ abstract class IndexDatabase : RoomDatabase() {
     abstract fun watchItemDao(): WatchItemDao
     abstract fun followedAuthorDao(): FollowedAuthorDao
     abstract fun radarAlertDao(): RadarAlertDao
+    abstract fun aiCacheDao(): AiCacheDao
 
     companion object {
         const val DB_NAME = "index.db"
@@ -127,12 +129,33 @@ abstract class IndexDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `ai_cache` (
+                        `cacheKey` TEXT NOT NULL,
+                        `kind` TEXT NOT NULL,
+                        `itemKey` TEXT,
+                        `boundarySignature` TEXT,
+                        `payloadJson` TEXT NOT NULL,
+                        `model` TEXT NOT NULL,
+                        `generatedAtEpochMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`cacheKey`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_cache_kind` ON `ai_cache` (`kind`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_cache_itemKey` ON `ai_cache` (`itemKey`)")
+            }
+        }
+
         fun build(context: Context): IndexDatabase = Room.databaseBuilder(
             context.applicationContext,
             IndexDatabase::class.java,
             DB_NAME,
         )
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
             .build()
     }
 }

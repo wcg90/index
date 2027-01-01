@@ -6,6 +6,7 @@ import androidx.room.Room
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
+import com.index.app.data.local.AiCacheEntity
 import com.index.app.data.local.BookEntity
 import com.index.app.data.local.FollowedAuthorEntity
 import com.index.app.data.local.IndexDatabase
@@ -196,9 +197,14 @@ class IndexDatabaseMigrationTest {
         rawDb.version = 2
         rawDb.close()
 
-        // Open with Room applying MIGRATION_2_3 + MIGRATION_3_4 (Room automatically validates table & index schemas!)
+        // Open with Room applying MIGRATION_2_3 + MIGRATION_3_4 + MIGRATION_4_5 (Room validates all schemas!)
         val roomDb = Room.databaseBuilder(context, IndexDatabase::class.java, name)
-            .addMigrations(IndexDatabase.MIGRATION_1_2, IndexDatabase.MIGRATION_2_3, IndexDatabase.MIGRATION_3_4)
+            .addMigrations(
+                IndexDatabase.MIGRATION_1_2,
+                IndexDatabase.MIGRATION_2_3,
+                IndexDatabase.MIGRATION_3_4,
+                IndexDatabase.MIGRATION_4_5,
+            )
             .openHelperFactory(FrameworkSQLiteOpenHelperFactory())
             .allowMainThreadQueries()
             .build()
@@ -296,5 +302,34 @@ class IndexDatabaseMigrationTest {
         assertEquals(5.0, syncedBooks.first { it.syncId == newUnifiedId }.personalRating ?: 0.0, 0.001)
         assertEquals(resurrected.id, syncedBooks.first { it.syncId == newUnifiedId }.id)
         assertEquals(2, roomDb.watchItemDao().getAllSnapshot().size)
+
+        // Verify v5 ai_cache table works cleanly after migration
+        val aiDao = roomDb.aiCacheDao()
+        aiDao.upsert(
+            AiCacheEntity(
+                cacheKey = "catchup:book:1:book_premise",
+                kind = "CATCH_UP",
+                itemKey = "book:1",
+                boundarySignature = "book_premise",
+                payloadJson = """{"recap_summary":"Older"}""",
+                model = "gemini-3.5-flash-lite",
+                generatedAtEpochMs = 100L,
+            ),
+        )
+        aiDao.upsert(
+            AiCacheEntity(
+                cacheKey = "catchup:book:1:book_page:50/200",
+                kind = "CATCH_UP",
+                itemKey = "book:1",
+                boundarySignature = "book_page:50/200",
+                payloadJson = """{"recap_summary":"Newer"}""",
+                model = "gemini-helium",
+                generatedAtEpochMs = 200L,
+            ),
+        )
+        val latest = aiDao.getLatestForItem("CATCH_UP", "book:1")
+        assertNotNull(latest)
+        assertEquals("book_page:50/200", latest!!.boundarySignature)
+        assertEquals("gemini-helium", latest.model)
     }
 }

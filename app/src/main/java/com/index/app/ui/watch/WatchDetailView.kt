@@ -66,7 +66,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.index.app.data.ai.GeminiAiRepository
 import com.index.app.data.importer.LetterboxdLinks
+import com.index.app.ui.ai.TvCatchUpBriefCard
 import com.index.app.data.local.WatchItemEntity
 import com.index.app.data.repository.IndexRepository
 import com.index.app.domain.model.CompletionHistoryHelper
@@ -96,6 +98,8 @@ fun WatchDetailView(
     onLogRewatch: (Long) -> Unit = {},
     onStartRewatch: () -> Unit = {},
     onRemoveCompletedDate: (Int) -> Unit = {},
+    aiRepository: GeminiAiRepository? = null,
+    hasGeminiKey: Boolean = false,
 ) {
     val context = LocalContext.current
     var showDeleteConfirm by remember(item.id) { mutableStateOf(false) }
@@ -560,6 +564,13 @@ fun WatchDetailView(
                     )
                 }
             }
+        }
+
+        if (item.mediaType == MediaType.TV && hasGeminiKey && aiRepository != null) {
+            TvCatchUpBriefCard(
+                item = item,
+                aiRepository = aiRepository,
+            )
         }
 
         Spacer(Modifier.height(16.dp))

@@ -72,7 +72,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.index.app.data.ai.GeminiAiRepository
 import com.index.app.data.local.BookEntity
+import com.index.app.ui.ai.BookCatchUpBriefCard
 import com.index.app.data.local.FollowedAuthorEntity
 import com.index.app.data.remote.LibbyLinks
 import com.index.app.data.remote.OverDriveClient
@@ -108,6 +110,8 @@ fun BookDetailView(
     onLogReread: (Long) -> Unit = {},
     onStartReread: () -> Unit = {},
     onRemoveCompletedDate: (Int) -> Unit = {},
+    aiRepository: GeminiAiRepository? = null,
+    hasGeminiKey: Boolean = false,
 ) {
     val context = LocalContext.current
     var showDeleteConfirm by remember(book.id) { mutableStateOf(false) }
@@ -699,6 +703,13 @@ fun BookDetailView(
                     )
                 }
             }
+        }
+
+        if (hasGeminiKey && aiRepository != null) {
+            BookCatchUpBriefCard(
+                book = book,
+                aiRepository = aiRepository,
+            )
         }
 
         Spacer(Modifier.height(16.dp))

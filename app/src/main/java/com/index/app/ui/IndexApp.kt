@@ -1,5 +1,7 @@
 package com.index.app.ui
 
+import android.net.Uri
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -11,6 +13,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Book
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
@@ -23,6 +26,8 @@ import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Radar
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -65,6 +70,7 @@ import com.index.app.domain.model.BookShelf
 import com.index.app.domain.model.MediaType
 import com.index.app.domain.model.RadarAlertTargetKind
 import com.index.app.domain.model.WatchShelf
+import com.index.app.ui.ai.PhotoCaptureSheet
 import com.index.app.ui.books.AddBookSheet
 import com.index.app.ui.books.BooksScreen
 import com.index.app.ui.books.BooksViewModel
@@ -115,12 +121,15 @@ fun IndexApp(
     container: IndexAppContainer,
     pendingShare: ParsedSharePayload? = null,
     onShareConsumed: () -> Unit = {},
+    pendingSharedImageUri: Uri? = null,
+    onSharedImageConsumed: () -> Unit = {},
     requestedTabRoute: String? = null,
     onTabRequestConsumed: () -> Unit = {},
 ) {
     val settings by container.settingsRepository.settingsFlow.collectAsStateWithLifecycle(
         initialValue = UserSettings(),
     )
+    val hasGeminiKey by container.geminiApiKeyStore.hasKeyFlow.collectAsStateWithLifecycle()
     val activeAlertCount by container.repository.observeActiveRadarAlertCount().collectAsStateWithLifecycle(
         initialValue = 0,
     )
@@ -163,7 +172,18 @@ fun IndexApp(
         var addWatchRequest by remember { mutableStateOf<AddWatchRequest?>(null) }
         var showGoogleTvBulkSheet by remember { mutableStateOf(false) }
         var showAskGeminiSheet by remember { mutableStateOf(false) }
+        var showPhotoCaptureSheet by remember { mutableStateOf(false) }
+        var photoCaptureInitialUri by remember { mutableStateOf<Uri?>(null) }
+        var showAddMenu by remember { mutableStateOf(false) }
         var booksFocusTrigger by remember { mutableIntStateOf(0) }
+
+        LaunchedEffect(pendingSharedImageUri) {
+            if (pendingSharedImageUri != null) {
+                photoCaptureInitialUri = pendingSharedImageUri
+                showPhotoCaptureSheet = true
+                onSharedImageConsumed()
+            }
+        }
         var booksAuthorFilterTrigger by remember { mutableIntStateOf(0) }
         var moviesFocusTrigger by remember { mutableIntStateOf(0) }
         var tvFocusTrigger by remember { mutableIntStateOf(0) }
@@ -249,28 +269,77 @@ fun IndexApp(
                                 },
                                 actions = {
                                     if (!isSettings) {
-                                        if (activeTab == IndexTab.BOOKS || activeTab == IndexTab.MOVIES || activeTab == IndexTab.TV) {
-                                            TooltipIconButton(
-                                                tooltip = "Search & Add",
-                                                onClick = {
-                                                    when (activeTab) {
-                                                        IndexTab.BOOKS -> {
-                                                            if (!isExpanded) selectedBookId = null
-                                                            booksFocusTrigger++
-                                                        }
-                                                        IndexTab.MOVIES -> {
-                                                            if (!isExpanded) selectedMovieId = null
-                                                            moviesFocusTrigger++
-                                                        }
-                                                        IndexTab.TV -> {
-                                                            if (!isExpanded) selectedTvId = null
-                                                            tvFocusTrigger++
-                                                        }
-                                                        else -> Unit
+                                        if (activeTab == IndexTab.HOME || activeTab == IndexTab.BOOKS || activeTab == IndexTab.MOVIES || activeTab == IndexTab.TV) {
+                                            Box {
+                                                TooltipIconButton(
+                                                    tooltip = "Add",
+                                                    onClick = { showAddMenu = true },
+                                                ) {
+                                                    Icon(Icons.Filled.Add, contentDescription = "Add")
+                                                }
+                                                DropdownMenu(
+                                                    expanded = showAddMenu,
+                                                    onDismissRequest = { showAddMenu = false },
+                                                ) {
+                                                    if (activeTab == IndexTab.BOOKS || activeTab == IndexTab.MOVIES || activeTab == IndexTab.TV) {
+                                                        DropdownMenuItem(
+                                                            text = { Text("Search & Add") },
+                                                            leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                                                            onClick = {
+                                                                showAddMenu = false
+                                                                when (activeTab) {
+                                                                    IndexTab.BOOKS -> {
+                                                                        if (!isExpanded) selectedBookId = null
+                                                                        booksFocusTrigger++
+                                                                    }
+                                                                    IndexTab.MOVIES -> {
+                                                                        if (!isExpanded) selectedMovieId = null
+                                                                        moviesFocusTrigger++
+                                                                    }
+                                                                    IndexTab.TV -> {
+                                                                        if (!isExpanded) selectedTvId = null
+                                                                        tvFocusTrigger++
+                                                                    }
+                                                                    else -> Unit
+                                                                }
+                                                            },
+                                                        )
+                                                    } else {
+                                                        DropdownMenuItem(
+                                                            text = { Text("Add Book") },
+                                                            leadingIcon = { Icon(Icons.Filled.Book, contentDescription = null) },
+                                                            onClick = {
+                                                                showAddMenu = false
+                                                                addBookRequest = AddBookRequest()
+                                                            },
+                                                        )
+                                                        DropdownMenuItem(
+                                                            text = { Text("Add Movie") },
+                                                            leadingIcon = { Icon(Icons.Filled.Movie, contentDescription = null) },
+                                                            onClick = {
+                                                                showAddMenu = false
+                                                                addWatchRequest = AddWatchRequest(mediaType = MediaType.MOVIE)
+                                                            },
+                                                        )
+                                                        DropdownMenuItem(
+                                                            text = { Text("Add TV Show") },
+                                                            leadingIcon = { Icon(Icons.Filled.LiveTv, contentDescription = null) },
+                                                            onClick = {
+                                                                showAddMenu = false
+                                                                addWatchRequest = AddWatchRequest(mediaType = MediaType.TV)
+                                                            },
+                                                        )
                                                     }
-                                                },
-                                            ) {
-                                                Icon(Icons.Filled.Add, contentDescription = "Search & Add")
+                                                    DropdownMenuItem(
+                                                        text = { Text("Scan Photo (AI)") },
+                                                        leadingIcon = { Icon(Icons.Filled.CameraAlt, contentDescription = null) },
+                                                        onClick = {
+                                                            showAddMenu = false
+                                                            photoCaptureInitialUri = null
+                                                            showPhotoCaptureSheet = true
+                                                        },
+                                                    )
+                                                }
                                             }
                                         }
                                         TooltipIconButton(
@@ -367,6 +436,8 @@ fun IndexApp(
                                             initialFormat = format,
                                         )
                                     },
+                                    aiRepository = container.aiRepository,
+                                    hasGeminiKey = hasGeminiKey,
                                 )
                             }
                             composable(IndexTab.MOVIES.route) {
@@ -389,6 +460,8 @@ fun IndexApp(
                                     },
                                     onOpenBulkImport = { showGoogleTvBulkSheet = true },
                                     onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
+                                    aiRepository = container.aiRepository,
+                                    hasGeminiKey = hasGeminiKey,
                                 )
                             }
                             composable(IndexTab.TV.route) {
@@ -411,6 +484,8 @@ fun IndexApp(
                                     },
                                     onOpenBulkImport = { showGoogleTvBulkSheet = true },
                                     onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
+                                    aiRepository = container.aiRepository,
+                                    hasGeminiKey = hasGeminiKey,
                                 )
                             }
                             composable(IndexTab.RADAR.route) {
@@ -445,6 +520,10 @@ fun IndexApp(
                 startInManualTab = req.startInManualTab,
                 initialShelf = req.initialShelf,
                 initialFormat = req.initialFormat,
+                onOpenPhotoCapture = {
+                    photoCaptureInitialUri = null
+                    showPhotoCaptureSheet = true
+                },
                 onDismiss = { addBookRequest = null },
             )
         }
@@ -456,6 +535,10 @@ fun IndexApp(
                 initialQuery = req.initialQuery,
                 startInManualTab = req.startInManualTab,
                 initialShelf = req.initialShelf,
+                onOpenPhotoCapture = {
+                    photoCaptureInitialUri = null
+                    showPhotoCaptureSheet = true
+                },
                 onDismiss = { addWatchRequest = null },
             )
         }
@@ -469,8 +552,32 @@ fun IndexApp(
         if (showAskGeminiSheet) {
             AskGeminiSheet(
                 repository = container.repository,
+                aiRepository = container.aiRepository,
                 settings = settings,
+                hasGeminiKey = hasGeminiKey,
+                onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
+                onOpenTarget = ::openTarget,
+                onOpenSearchAddBook = { query ->
+                    addBookRequest = AddBookRequest(initialQuery = query)
+                },
+                onOpenSearchAddWatch = { type, query ->
+                    addWatchRequest = AddWatchRequest(mediaType = type, initialQuery = query)
+                },
                 onDismiss = { showAskGeminiSheet = false },
+            )
+        }
+        if (showPhotoCaptureSheet) {
+            PhotoCaptureSheet(
+                aiRepository = container.aiRepository,
+                repository = container.repository,
+                settings = settings,
+                hasGeminiKey = hasGeminiKey,
+                initialImageUri = photoCaptureInitialUri,
+                onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
+                onDismiss = {
+                    showPhotoCaptureSheet = false
+                    photoCaptureInitialUri = null
+                },
             )
         }
         if (pendingShare != null) {

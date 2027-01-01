@@ -83,6 +83,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.index.app.data.ai.GeminiAiRepository
 import com.index.app.data.local.WatchItemEntity
 import com.index.app.data.preferences.UserSettings
 import com.index.app.data.repository.IndexRepository
@@ -115,6 +116,8 @@ fun WatchScreen(
     onOpenAddManual: (title: String, shelf: WatchShelf) -> Unit,
     onOpenBulkImport: () -> Unit,
     onOpenSettings: () -> Unit,
+    aiRepository: GeminiAiRepository? = null,
+    hasGeminiKey: Boolean = false,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var editingItem by remember { mutableStateOf<WatchItemEntity?>(null) }
@@ -185,6 +188,8 @@ fun WatchScreen(
                 onLogRewatch = { dateMs -> viewModel.logRewatch(selectedItem, dateMs) },
                 onStartRewatch = { viewModel.startRewatch(selectedItem) },
                 onRemoveCompletedDate = { idx -> viewModel.removeCompletedDate(selectedItem, idx) },
+                aiRepository = aiRepository,
+                hasGeminiKey = hasGeminiKey,
             )
             SnackbarHost(
                 hostState = snackbarHostState,
@@ -758,6 +763,8 @@ fun WatchScreen(
                                 onLogRewatch = { dateMs -> viewModel.logRewatch(selectedItem, dateMs) },
                                 onStartRewatch = { viewModel.startRewatch(selectedItem) },
                                 onRemoveCompletedDate = { idx -> viewModel.removeCompletedDate(selectedItem, idx) },
+                                aiRepository = aiRepository,
+                                hasGeminiKey = hasGeminiKey,
                             )
                         } else {
                             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

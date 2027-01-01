@@ -22,6 +22,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -88,6 +89,7 @@ fun AddWatchSheet(
     initialQuery: String = "",
     startInManualTab: Boolean = false,
     initialShelf: WatchShelf = WatchShelf.WATCHLIST,
+    onOpenPhotoCapture: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -120,10 +122,27 @@ fun AddWatchSheet(
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
         ) {
-            Text(
-                text = if (mediaType == MediaType.MOVIE) "Add Movie" else "Add TV Show",
-                style = MaterialTheme.typography.titleLarge,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (mediaType == MediaType.MOVIE) "Add Movie" else "Add TV Show",
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                onOpenPhotoCapture?.let { openScan ->
+                    TextButton(onClick = {
+                        viewModel.clearRemoteSearch()
+                        onDismiss()
+                        openScan()
+                    }) {
+                        Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Scan Photo")
+                    }
+                }
+            }
             Spacer(Modifier.height(8.dp))
 
             PrimaryTabRow(selectedTabIndex = tabIndex) {

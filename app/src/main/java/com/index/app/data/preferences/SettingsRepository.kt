@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.index.app.data.ai.GeminiModelOption
 import com.index.app.data.backup.BackupPreferences
 import com.index.app.data.remote.HttpClientFactory
 import com.index.app.data.sync.SyncPreferences
@@ -61,6 +62,7 @@ data class UserSettings(
     val cloudSyncLastHeadRevisionId: String? = null,
     val cloudSyncPendingPush: Boolean = false,
     val cloudSyncLastSummary: String? = null,
+    val geminiModel: GeminiModelOption = GeminiModelOption.FLASH_LITE_3_5,
 ) {
     val hasAutoBackupTarget: Boolean
         get() = !autoBackupUri.isNullOrBlank()
@@ -118,6 +120,7 @@ class SettingsRepository(
         val CLOUD_SYNC_LAST_SUMMARY = stringPreferencesKey("cloud_sync_last_summary")
         val CLOUD_SYNC_DEVICE_ID = stringPreferencesKey("cloud_sync_device_id")
         val PORTABLE_PREF_TIMESTAMPS_JSON = stringPreferencesKey("portable_pref_timestamps_json")
+        val GEMINI_MODEL = stringPreferencesKey("gemini_model")
     }
 
     private object SyncPrefKeys {
@@ -200,6 +203,8 @@ class SettingsRepository(
             cloudSyncLastHeadRevisionId = prefs[Keys.CLOUD_SYNC_LAST_HEAD_REVISION_ID],
             cloudSyncPendingPush = prefs[Keys.CLOUD_SYNC_PENDING_PUSH] ?: false,
             cloudSyncLastSummary = prefs[Keys.CLOUD_SYNC_LAST_SUMMARY],
+            geminiModel = GeminiModelOption.fromModelId(prefs[Keys.GEMINI_MODEL])
+                ?: GeminiModelOption.FLASH_LITE_3_5,
         )
     }
 
@@ -255,6 +260,16 @@ class SettingsRepository(
             notify = prefs[Keys.CLOUD_SYNC_API_KEYS_ENABLED] ?: false
         }
         if (notify) notifyPortableSettingsChanged()
+    }
+
+    /**
+     * Device-local Gemini model selection. Intentionally excluded from Google Drive Cloud Sync
+     * and SAF backups alongside the device-local API key.
+     */
+    suspend fun setGeminiModel(model: GeminiModelOption) {
+        context.indexDataStore.edit { prefs ->
+            prefs[Keys.GEMINI_MODEL] = model.modelId
+        }
     }
 
     suspend fun setHardcoverAutoSync(enabled: Boolean) {

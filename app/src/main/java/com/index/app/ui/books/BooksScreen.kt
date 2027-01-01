@@ -91,6 +91,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.index.app.data.ai.GeminiAiRepository
 import com.index.app.data.importer.BookDeduplicator
 import com.index.app.data.local.BookEntity
 import com.index.app.data.local.FollowedAuthorEntity
@@ -121,6 +122,8 @@ fun BooksScreen(
     onSelectBook: (Long?) -> Unit = {},
     onOpenAdd: () -> Unit,
     onOpenAddManual: (title: String, shelf: BookShelf, format: BookFormat) -> Unit,
+    aiRepository: GeminiAiRepository? = null,
+    hasGeminiKey: Boolean = false,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var editingBook by remember { mutableStateOf<BookEntity?>(null) }
@@ -225,6 +228,8 @@ fun BooksScreen(
                 onLogReread = { dateMs -> viewModel.logReread(selectedBook, dateMs) },
                 onStartReread = { viewModel.startReread(selectedBook) },
                 onRemoveCompletedDate = { idx -> viewModel.removeCompletedDate(selectedBook, idx) },
+                aiRepository = aiRepository,
+                hasGeminiKey = hasGeminiKey,
             )
             SnackbarHost(
                 hostState = snackbarHostState,
@@ -860,6 +865,8 @@ fun BooksScreen(
                                 onLogReread = { dateMs -> viewModel.logReread(selectedBook, dateMs) },
                                 onStartReread = { viewModel.startReread(selectedBook) },
                                 onRemoveCompletedDate = { idx -> viewModel.removeCompletedDate(selectedBook, idx) },
+                                aiRepository = aiRepository,
+                                hasGeminiKey = hasGeminiKey,
                             )
                         } else {
                             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

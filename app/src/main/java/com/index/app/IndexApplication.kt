@@ -2,6 +2,8 @@ package com.index.app
 
 import android.app.Application
 import android.content.Context
+import com.index.app.data.ai.GeminiAiRepository
+import com.index.app.data.ai.GeminiApiKeyStore
 import com.index.app.data.backup.DailyAutoBackupScheduler
 import com.index.app.data.backup.SafBackupManager
 import com.index.app.data.local.IndexDatabase
@@ -24,6 +26,14 @@ class IndexAppContainer(context: Context, val appScope: CoroutineScope) {
     val database: IndexDatabase = IndexDatabase.build(context)
     val settingsRepository: SettingsRepository = SettingsRepository(context)
     val repository: IndexRepository = IndexRepository(database = database)
+    val geminiApiKeyStore: GeminiApiKeyStore = GeminiApiKeyStore(context)
+    val aiRepository: GeminiAiRepository = GeminiAiRepository(
+        context = context,
+        aiCacheDao = database.aiCacheDao(),
+        apiKeyStore = geminiApiKeyStore,
+        settingsRepository = settingsRepository,
+        indexRepository = repository,
+    )
     val cloudSyncScheduler: WorkManagerCloudSyncScheduler = WorkManagerCloudSyncScheduler(context)
     val cloudSyncManager: CloudSyncManager = CloudSyncManager(
         localStore = IndexCloudSyncLocalStore(
